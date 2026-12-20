@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="robots" content="noindex, nofollow">
+<title>.</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400&display=block" rel="stylesheet">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #000; color: #fff; font-family: -apple-system, system-ui, sans-serif; overflow: hidden; touch-action: none; }
+  #stage { position: fixed; inset: 0; }
+  video, #still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #still { display: none; }
+  #box { position: absolute; border: 3px solid rgba(255,255,255,.85); border-radius: 8px; box-shadow: 0 0 0 9999px rgba(0,0,0,.4); pointer-events: none; }
+  #box.locked { border-color: #4ade80; }
+  #tags { position: absolute; inset: 0; pointer-events: none; }
+  .tag { position: absolute; transform: translate(-50%, -100%); background: #facc15; color: #000; font-weight: 900; font-size: 26px; line-height: 1; padding: 4px 10px; border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,.6); }
+  #top { position: absolute; left: 0; right: 0; top: env(safe-area-inset-top, 0); padding: 8px 10px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  #order { font-weight: 900; font-size: 30px; letter-spacing: .04em; text-shadow: 0 2px 6px #000; }
+  #order small { font-size: 12px; font-weight: 700; opacity: .7; letter-spacing: .08em; display: block; text-align: center; }
+  #strip { display: flex; gap: 8px; }
+  .cell { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .cell canvas { width: 76px; height: 76px; border-radius: 6px; background: #111; border: 2px solid #facc15; }
+  .cell b { font-size: 18px; font-weight: 900; color: #facc15; text-shadow: 0 1px 3px #000; }
+  #status { position: absolute; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom, 0) + 118px); text-align: center; font-size: 13px; color: #ddd; text-shadow: 0 1px 3px #000; padding: 0 10px; }
+  #bar, #bar2 { position: absolute; left: 0; right: 0; display: flex; gap: 10px; align-items: center; padding: 0 14px; }
+  #bar { bottom: 0; padding-top: 10px; padding-bottom: calc(env(safe-area-inset-bottom, 0) + 12px); background: linear-gradient(transparent, rgba(0,0,0,.8)); }
+  #bar2 { bottom: calc(env(safe-area-inset-bottom, 0) + 64px); display: none; }
+  label, #zoomVal { font-size: 13px; color: #ccc; white-space: nowrap; }
+  input[type=range] { flex: 1; }
+  button { font: inherit; font-weight: 700; font-size: 15px; padding: 10px 14px; border-radius: 12px; border: 0; background: #fff; color: #000; }
+  #bar2 button { font-size: 13px; padding: 8px 10px; background: rgba(255,255,255,.85); }
+  #zoomLabel, #zoom, #zoomVal { display: none; }
+  #start { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 20px; padding: 16px 26px; }
+  #err { position: absolute; left: 16px; right: 16px; top: 40%; text-align: center; color: #fca5a5; font-size: 15px; display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="video" playsinline muted autoplay></video>
+  <img id="still" alt="">
+  <div id="box"></div>
+  <div id="tags"></div>
+  <div id="top"><div id="order"></div><div id="strip"></div></div>
+  <div id="status">Pegang HP miring (landscape). Arahkan ke baris kotak, pas di dalam bingkai.</div>
+  <div id="err"></div>
+  <button id="start">Nyalakan kamera</button>
+  <div id="bar2">
+    <button id="cam">📷 Kamera</button>
+    <label id="zoomLabel" for="zoom">Zoom</label>
+    <input id="zoom" type="range" min="1" max="1" step="0.1" value="1">
+    <span id="zoomVal"></span>
+  </div>
+  <div id="bar">
+    <label for="hgt">Tinggi</label>
+    <input id="hgt" type="range" min="12" max="60" value="26">
+    <button id="reset">Reset</button>
+  </div>
+</div>
+<script>
+'use strict';
+// =====================================================================
+//  Terminal Shape Memory helper
+//  Fase 1 (MEMORIZE): baca angka teal di tiap kotak -> simpan posisi.
+//  Fase 2 (kotak berubah): tempel label (n) di atas kotak + potongan
+//  kotak diurutkan dari (1) sampai (N).
+// =====================================================================
+const AW = 480;                       // lebar kanvas analisis
+const params0 = new URLSearchParams(location.search);
+const TEAL = { h0: 140, h1: 200, s: +(params0.get('ts') || 0.15), v: +(params0.get('tv') || 0.28) };
+const TW = 16, TH = 24;               // ukuran grid template angka
+const FONTS = ['"Barlow Condensed"', '"Arial Narrow"', '"Helvetica Neue"', 'Arial', 'system-ui'];
+
+const $ = id => document.getElementById(id);
+const video = $('video'), still = $('still'), box = $('box'), statusEl = $('status');
+const cv = document.createElement('canvas'); const ctx = cv.getContext('2d', { willReadFrequently: true });
+let source = null, ticking = false;
+let mapping = null;      // { n, key, cells: [{num, u, v, w, h}] } posisi relatif bingkai (0..1)
+let lastReading = '', strip = [];
+
+// ---------- Template angka ----------
+let templates = [];      // {d, grid: Float32Array, aspect}
+function gridFromMask(get, x0, y0, w, h) {
+  const g = new Float32Array(TW * TH);
+  for (let gy = 0; gy < TH; gy++) for (let gx = 0; gx < TW; gx++) {
+    const sx0 = x0 + gx * w / TW, sx1 = x0 + (gx + 1) * w / TW, sy0 = y0 + gy * h / TH, sy1 = y0 + (gy + 1) * h / TH;
+    let on = 0, all = 0;
+    for (let y = Math.floor(sy0); y < Math.max(Math.floor(sy0) + 1, Math.ceil(sy1)); y++)
+      for (let x = Math.floor(sx0); x < Math.max(Math.floor(sx0) + 1, Math.ceil(sx1)); x++) { all++; on += get(x, y) ? 1 : 0; }
+    g[gy * TW + gx] = all ? on / all : 0;
+  }
+  return g;
+}
+function buildTemplates() {
+  templates = [];
+  const c = document.createElement('canvas'); c.width = 140; c.height = 180;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  for (const f of FONTS) for (let d = 1; d <= 9; d++) {
+    x.clearRect(0, 0, 140, 180); x.fillStyle = '#fff'; x.textBaseline = 'middle'; x.textAlign = 'center';
+    x.font = '400 130px ' + f; x.fillText(String(d), 70, 95);
+    const px = x.getImageData(0, 0, 140, 180).data;
+    let x0 = 140, y0 = 180, x1 = -1, y1 = -1;
+    for (let yy = 0; yy < 180; yy++) for (let xx = 0; xx < 140; xx++) if (px[(yy * 140 + xx) * 4 + 3] > 120) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
+    if (x1 < 0) continue;
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    templates.push({ d, font: f, aspect: w / h, grid: gridFromMask((a, b) => px[(b * 140 + a) * 4 + 3] > 120, x0, y0, w, h) });
+  }
+}
+function similarity(g, aspect, t) {
+  let mn = 0, mx = 0;
+  for (let i = 0; i < g.length; i++) { const a = g[i], b = t.grid[i]; mn += Math.min(a, b); mx += Math.max(a, b); }
+  return (mx ? mn / mx : 0) - 0.35 * Math.min(1, Math.abs(Math.log(aspect / t.aspect)));
+}
+function digitScores(g, aspect) {            // skor terbaik per angka 1..9
+  const s = new Array(10).fill(-9);
+  for (const t of templates) { const v = similarity(g, aspect, t); if (v > s[t.d]) s[t.d] = v; }
+  return s;
+}
+
+// ---------- Pasangkan angka (harus permutasi 1..N) ----------
+function assign(scores, n) {               // scores[i][d]
+  let best = null, bestSum = -1e9;
+  if (n <= 7) {
+    const perm = [], used = new Array(n + 1).fill(false);
+    (function rec(i, sum) {
+      if (i === n) { if (sum > bestSum) { bestSum = sum; best = perm.slice(); } return; }
+      for (let d = 1; d <= n; d++) if (!used[d]) { used[d] = true; perm.push(d); rec(i + 1, sum + scores[i][d]); perm.pop(); used[d] = false; }
+    })(0, 0);
+  } else {                                  // greedy untuk N besar
+    best = new Array(n); const used = new Set(); const pairs = [];
+    for (let i = 0; i < n; i++) for (let d = 1; d <= n; d++) pairs.push([scores[i][d], i, d]);
+    pairs.sort((a, b) => b[0] - a[0]); bestSum = 0;
+    for (const [s, i, d] of pairs) if (best[i] === undefined && !used.has(d)) { best[i] = d; used.add(d); bestSum += s; }
+  }
+  return { perm: best, mean: bestSum / n };
+}
+
+// ---------- Analisis satu frame ----------
+function isTeal(r, g, b, vthr) {
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  if (max / 255 < vthr) return false;
+  const d = max - min; if (!d || d / max < TEAL.s) return false;
+  let h; if (max === r) h = ((g - b) / d) % 6; else if (max === g) h = (b - r) / d + 2; else h = (r - g) / d + 4;
+  h *= 60; if (h < 0) h += 360;
+  return h >= TEAL.h0 && h <= TEAL.h1;
+}
+function analyse(W, H) {
+  const px = ctx.getImageData(0, 0, W, H).data, N = W * H;
+  // angka harus jauh lebih terang dari latar (median kecerahan bingkai) -> tahan layar pucat/silau
+  const hist = new Uint32Array(256);
+  for (let p = 0; p < px.length; p += 4) hist[Math.max(px[p], px[p + 1], px[p + 2])]++;
+  let acc = 0, vmed = 0; for (; vmed < 256; vmed++) { acc += hist[vmed]; if (acc >= N / 2) break; }
+  const vthr = Math.max(TEAL.v, vmed / 255 + 0.18);
+  const m = new Uint8Array(N); for (let i = 0, p = 0; i < N; i++, p += 4) m[i] = isTeal(px[p], px[p + 1], px[p + 2], vthr) ? 1 : 0;
+  const lab = new Int32Array(N), st = new Int32Array(N); let comps = [];
+  for (let s = 0; s < N; s++) {
+    if (!m[s] || lab[s]) continue;
+    const id = comps.length + 1; let sp = 0, area = 0, x0 = W, y0 = H, x1 = 0, y1 = 0;
+    st[sp++] = s; lab[s] = id;
+    while (sp) {
+      const i = st[--sp], x = i % W, y = (i / W) | 0; area++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const j = ny * W + nx; if (m[j] && !lab[j]) { lab[j] = id; st[sp++] = j; }
+      }
+    }
+    comps.push({ ids: [id], area, x0, y0, x1, y1 });
+  }
+  comps = comps.filter(c => c.area >= 6);
+  // gabungkan potongan angka yang tumpang-tindih secara horizontal (font tipis bisa putus)
+  let merged = true;
+  while (merged) {
+    merged = false;
+    for (let a = 0; a < comps.length && !merged; a++) for (let b = a + 1; b < comps.length && !merged; b++) {
+      const A = comps[a], B = comps[b];
+      const ov = Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0), wmin = Math.min(A.x1 - A.x0, B.x1 - B.x0) + 1;
+      const gap = Math.max(A.y0, B.y0) - Math.min(A.y1, B.y1);
+      const hmax = Math.max(A.y1 - A.y0, B.y1 - B.y0) + 1;
+      if (ov > wmin * 0.4 && gap < hmax * 0.5) {
+        comps[a] = { ids: A.ids.concat(B.ids), area: A.area + B.area, x0: Math.min(A.x0, B.x0), y0: Math.min(A.y0, B.y0), x1: Math.max(A.x1, B.x1), y1: Math.max(A.y1, B.y1) };
+        comps.splice(b, 1); merged = true;
+      }
+    }
+  }
+  comps.forEach(c => { c.h = c.y1 - c.y0 + 1; c.w = c.x1 - c.x0 + 1; c.cx = (c.x0 + c.x1) / 2; c.cy = (c.y0 + c.y1) / 2; });
+  if (!comps.length) return null;
+  const hmax = Math.max(...comps.map(c => c.h));
+  let digits = comps.filter(c => c.h >= hmax * 0.6 && c.h >= 10 && c.w <= c.h * 1.1);
+  if (digits.length < 2 || digits.length > 9) return null;
+  const midY = digits.map(c => c.cy).sort((a, b) => a - b)[digits.length >> 1];
+  digits = digits.filter(c => Math.abs(c.cy - midY) < hmax * 0.4).sort((a, b) => a.cx - b.cx);
+  const n = digits.length; if (n < 2) return null;
+  const gaps = []; for (let i = 1; i < n; i++) gaps.push(digits[i].cx - digits[i - 1].cx);
+  const gmin = Math.min(...gaps), gmax = Math.max(...gaps);
+  if (gmin < hmax * 0.8 || gmax / gmin > 1.5) return null;          // harus berjajar rapi
+  const scores = digits.map(c => {
+    const set = new Set(c.ids);
+    const g = gridFromMask((x, y) => x >= 0 && y >= 0 && x < W && y < H && set.has(lab[y * W + x]), c.x0, c.y0, c.w, c.h);
+    return digitScores(g, c.w / c.h);
+  });
+  const { perm, mean } = assign(scores, n);
+  const pitch = gaps.reduce((a, b) => a + b, 0) / gaps.length, side = pitch * 0.9;
+  return { n, perm, mean, cells: digits.map((c, i) => ({ num: perm[i], u: c.cx / W, v: c.cy / H, w: side / W, h: side / H })) };
+}
+
+// ---------- Tata letak bingkai ----------
+function boxRect() {
+  const vw = innerWidth, vh = innerHeight;
+  const bw = vw * 0.94, bh = Math.min(vh * 0.6, vw * $('hgt').value / 100);
+  return { x: (vw - bw) / 2, y: Math.max(vh * 0.18, (vh - bh) / 2 + 30), w: bw, h: bh, vw, vh };
+}
+function layout() {
+  const b = boxRect();
+  Object.assign(box.style, { left: b.x + 'px', top: b.y + 'px', width: b.w + 'px', height: b.h + 'px' });
+  return b;
+}
+const params = new URLSearchParams(location.search);
+const testCrop = (params.get('crop') || '').split(',').map(Number).filter(n => !isNaN(n));
+function sourceRect() {                    // bingkai dalam koordinat sumber (video/gambar)
+  const b = layout();
+  const sw = source.videoWidth || source.naturalWidth, sh = source.videoHeight || source.naturalHeight;
+  if (!sw) return null;
+  if (source === still && testCrop.length === 4) return { x: testCrop[0], y: testCrop[1], w: testCrop[2], h: testCrop[3], b };
+  const sc = Math.max(b.vw / sw, b.vh / sh), ox = (b.vw - sw * sc) / 2, oy = (b.vh - sh * sc) / 2;
+  return { x: (b.x - ox) / sc, y: (b.y - oy) / sc, w: b.w / sc, h: b.h / sc, b };
+}
+
+// ---------- Tampilan ----------
+function showMapping() {
+  const tags = $('tags'); tags.innerHTML = '';
+  $('strip').innerHTML = ''; strip = [];
+  if (!mapping) { $('order').innerHTML = ''; return; }
+  $('order').innerHTML = '<small>KIRI → KANAN</small>' + mapping.cells.map(c => c.num).join(' · ');
+  const sorted = mapping.cells.slice().sort((a, b) => a.num - b.num);
+  for (const c of sorted) {
+    const d = document.createElement('div'); d.className = 'cell';
+    const can = document.createElement('canvas'); can.width = can.height = 152;
+    d.innerHTML = '<b>(' + c.num + ')</b>'; d.appendChild(can); $('strip').appendChild(d);
+    strip.push({ c, can, x: can.getContext('2d') });
+  }
+  for (const c of mapping.cells) { const t = document.createElement('div'); t.className = 'tag'; t.textContent = '(' + c.num + ')'; c.tag = t; tags.appendChild(t); }
+}
+function placeTags(b) {
+  if (!mapping) return;
+  for (const c of mapping.cells) {
+    c.tag.style.left = (b.x + c.u * b.w) + 'px';
+    c.tag.style.top = (b.y + (c.v - c.h / 2) * b.h - 4) + 'px';
+  }
+}
+function drawStrip(r) {
+  for (const s of strip) {
+    const c = s.c, sx = r.x + (c.u - c.w / 2) * r.w, sy = r.y + (c.v - c.h / 2) * r.h;
+    try { s.x.drawImage(source, sx, sy, c.w * r.w, c.h * r.h, 0, 0, 152, 152); } catch (e) {}
+  }
+}
+
+function tick() {
+  if (source && templates.length) {
+    const r = sourceRect();
+    if (r) {
+      const H = Math.max(40, Math.round(AW * r.h / r.w));
+      if (cv.width !== AW || cv.height !== H) { cv.width = AW; cv.height = H; if (params.get('fx')) ctx.filter = params.get('fx'); }
+      ctx.drawImage(source, r.x, r.y, r.w, r.h, 0, 0, AW, H);
+      const res = analyse(AW, H);
+      if (res && res.mean > 0.35) {
+        const key = res.perm.join(',');
+        if (key === lastReading && (!mapping || mapping.key !== key)) {
+          mapping = { key, n: res.n, cells: res.cells }; showMapping(); box.classList.add('locked');
+          statusEl.textContent = 'Kebaca! Label (n) nempel di kotak sampai ronde berikutnya.';
+        }
+        lastReading = key;
+      } else lastReading = '';
+      if (mapping) { placeTags(r.b); drawStrip(r); }
+      window.__state = { mapping: mapping && mapping.key, reading: res && res.perm.join(','), score: res && +res.mean.toFixed(2) };
+    }
+  }
+  requestAnimationFrame(tick);
+}
+
+// ---------- Kamera (sama seperti Grid Counter) ----------
+let backCams = [], camIdx = -1, track = null;
+const CAM_PREF = [/triple/i, /dual wide/i, /dual/i, /ultra/i, /back|belakang|rear|environment/i];
+async function openStream(deviceId) {
+  if (track) track.stop();
+  const vc = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } };
+  if (deviceId) vc.deviceId = { exact: deviceId }; else vc.facingMode = { ideal: 'environment' };
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: vc });
+  video.srcObject = stream; await video.play();
+  track = stream.getVideoTracks()[0];
+  const caps = track.getCapabilities ? track.getCapabilities() : {}, adv = {};
+  if (caps.focusMode && caps.focusMode.includes('continuous')) adv.focusMode = 'continuous';
+  if (Object.keys(adv).length) { try { await track.applyConstraints({ advanced: [adv] }); } catch (e) {} }
+  const z = $('zoom'), show = !!caps.zoom && caps.zoom.max > caps.zoom.min;
+  for (const id of ['zoomLabel', 'zoom', 'zoomVal']) $(id).style.display = show ? '' : 'none';
+  if (show) { z.min = caps.zoom.min; z.max = Math.min(caps.zoom.max, 6); z.step = caps.zoom.step || 0.1; z.value = track.getSettings().zoom || caps.zoom.min; $('zoomVal').textContent = (+z.value).toFixed(1) + '×'; }
+  statusEl.textContent = 'Pakai: ' + (track.label || 'kamera') + '. Pegang miring, baris kotak pas di bingkai.';
+}
+async function listBackCams() {
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  const back = devs.filter(d => !/front|depan|facetime|user/i.test(d.label));
+  const score = d => { const i = CAM_PREF.findIndex(r => r.test(d.label)); return i < 0 ? 99 : i; };
+  backCams = (back.length ? back : devs).sort((a, b) => score(a) - score(b));
+}
+async function startCamera() {
+  $('start').style.display = 'none';
+  try {
+    await openStream(null); await listBackCams();
+    const cur = track.getSettings().deviceId;
+    if (backCams.length && backCams[0].deviceId !== cur) { try { await openStream(backCams[0].deviceId); camIdx = 0; } catch (e) { await openStream(null); } }
+    else camIdx = Math.max(0, backCams.findIndex(d => d.deviceId === cur));
+    $('bar2').style.display = 'flex'; $('cam').style.display = backCams.length > 1 ? '' : 'none';
+    source = video; if (!ticking) { ticking = true; tick(); }
+  } catch (e) {
+    $('err').style.display = 'block';
+    $('err').textContent = 'Kamera nggak bisa dibuka: ' + e.message + '. Pastikan dibuka lewat https dan izin kamera diberikan.';
+    $('start').style.display = '';
+  }
+}
+$('cam').onclick = async () => { if (backCams.length < 2) return; camIdx = (camIdx + 1) % backCams.length; try { await openStream(backCams[camIdx].deviceId); } catch (e) {} };
+$('zoom').oninput = async () => { const v = +$('zoom').value; $('zoomVal').textContent = v.toFixed(1) + '×'; try { await track.applyConstraints({ advanced: [{ zoom: v }] }); } catch (e) {} };
+$('reset').onclick = () => { mapping = null; lastReading = ''; showMapping(); box.classList.remove('locked'); };
+$('hgt').oninput = layout; addEventListener('resize', layout);
+$('start').onclick = startCamera;
+layout();
+
+// Template dibuat setelah font siap (Barlow Condensed = font game). Kalau offline, pakai font cadangan.
+const fontReady = document.fonts ? Promise.race([document.fonts.load('400 100px "Barlow Condensed"'), new Promise(r => setTimeout(r, 2500))]).catch(() => {}) : Promise.resolve();
+fontReady.then(() => { buildTemplates(); window.__templates = templates.length; });
+
+// Mode tes: ?img=mem.png&img2=shape.png&crop=x,y,w,h
+const testImg = params.get('img');
+if (testImg) {
+  $('start').style.display = 'none'; video.style.display = 'none'; still.style.display = 'block';
+  still.onload = () => { source = still; if (!ticking) { ticking = true; tick(); } };
+  still.src = testImg;
+  if (params.get('fx')) ctx.filter = params.get('fx');     // simulasi kamera, mis. blur(2px)
+  const img2 = params.get('img2');
+  if (img2) setTimeout(() => { still.src = img2; }, 3500);
+}
+</script>
+</body>
+</html>
