@@ -174,7 +174,7 @@ function analyse() {
       if (y < W - 1 && cls[i + W] === c && !label[i + W]) { label[i + W] = id; stack[sp++] = i + W; }
     }
     const w = x1 - x0 + 1, h = y1 - y0 + 1;
-    comps.push({ c, area, w, h, fill: area / (w * h) });
+    comps.push({ c, area, w, h, x0, y0, fill: area / (w * h) });
   }
   // ukuran kotak tipikal = median dari komponen yang bentuknya kotak
   const squares = comps.filter(k => k.area >= 12 && k.fill > 0.6 && k.w / k.h > 0.6 && k.w / k.h < 1.67).map(k => k.area).sort((a, b) => a - b);
@@ -191,8 +191,18 @@ function analyse() {
     if (a.length) medC[c] = a[a.length >> 1];
   }
   let total = 0;
+  // Area grid = kotak-kotak yang bentuknya pas (seukuran median). Yang di luar area itu
+  // (progress bar, judul, tulisan) nggak dihitung, walau kelihatan tebal di kamera.
+  let gx0 = W, gy0 = W, gx1 = 0, gy1 = 0;
+  for (const k of comps) if (k.area >= med * 0.6 && k.fill > 0.45 && Math.min(k.w, k.h) >= side * 0.6 && Math.max(k.w, k.h) / Math.min(k.w, k.h) <= 2.5) {
+    gx0 = Math.min(gx0, k.x0); gy0 = Math.min(gy0, k.y0); gx1 = Math.max(gx1, k.x0 + k.w); gy1 = Math.max(gy1, k.y0 + k.h);
+  }
+  const pad = side * 0.6;
   for (const k of comps) {
     if (k.area < med * 0.4) continue;                       // noise
+    const cx = k.x0 + k.w / 2, cy = k.y0 + k.h / 2;
+    if (cx < gx0 - pad || cx > gx1 + pad || cy < gy0 - pad || cy > gy1 + pad) continue;   // di luar grid
+    if (Math.max(k.w, k.h) > side * 7 && k.fill > 0.7) continue;                         // batang panjang = bar
     if (Math.min(k.w, k.h) < side * 0.6) continue;           // garis tipis (progress bar dll)
     if (k.fill < 0.3 || (k.area < med * 1.5 && k.fill < 0.45)) continue;
     const n = Math.max(1, Math.round(k.area / Math.max(med, medC[k.c] || 0)));   // kotak nempel dihitung sesuai luas
