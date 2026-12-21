@@ -58,12 +58,12 @@
 'use strict';
 // ---- Pengaturan ----
 const W = 240;               // ukuran analisis (px). Grid 12x12 -> ~20px per kotak
-const MIN_S = 0.30, MIN_V = 0.28;   // ambang saturasi & kecerahan supaya dianggap kotak berwarna
+const MIN_S = 0.24, MIN_S_WARM = 0.30, MIN_V = 0.28;   // ambang saturasi (merah/ungu lebih ketat: latar coklat) & kecerahan
 const HOLD_MS = 450;          // grid dianggap hilang kalau kosong selama ini (monitor PC suka kedip)
 const COLORS = [              // [nama, label, warna chip, rentang hue derajat]
   ['red',    'MERAH',  '#f87171', [[0, 18], [335, 360]]],
-  ['yellow', 'KUNING', '#facc15', [[30, 72]]],
-  ['green',  'HIJAU',  '#4ade80', [[75, 160]]],
+  ['yellow', 'KUNING', '#facc15', [[30, 92]]],     // batas kuning/hijau (92) digeser otomatis per frame
+  ['green',  'HIJAU',  '#4ade80', [[92, 160]]],
   ['blue',   'BIRU',   '#60a5fa', [[182, 255]]],
   ['purple', 'UNGU',   '#c084fc', [[256, 334]]],
 ];
@@ -82,12 +82,32 @@ const vbuf = new Float32Array(W * W), hbuf = new Float32Array(W * W), vhist = ne
 function hsv(r, g, b, i) {
   const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
   vbuf[i] = max / 255;
-  if (!max || d / max < MIN_S) { hbuf[i] = -1; return; }
+  const sat = max ? d / max : 0;
+  if (sat < MIN_S) { hbuf[i] = -1; return; }
   let h;
   if (max === r) h = ((g - b) / d) % 6; else if (max === g) h = (b - r) / d + 2; else h = (r - g) / d + 4;
-  h *= 60; if (h < 0) h += 360; hbuf[i] = h;
+  h *= 60; if (h < 0) h += 360;
+  hbuf[i] = (sat < MIN_S_WARM && (h < 25 || h > 255)) ? -1 : h;
+}
+// Ada game yang "kuning"-nya kuning-hijau (lime). Batas kuning/hijau dicari dari celah hue di frame itu.
+let YG = 92;
+const VF = +(new URLSearchParams(location.search).get('vf') || 0.38);   // ambang terang relatif
+const hhist = new Float32Array(72);          // 5 derajat per bin
+function findYG() {
+  let lo = 0, hi = 0;
+  for (let b = 6; b < 18; b++) lo += hhist[b];   // 30..90
+  for (let b = 19; b < 32; b++) hi += hhist[b];  // 95..160
+  if (lo < 20 || hi < 20) return 92;             // cuma satu kelompok -> batas standar
+  const sm = b => hhist[b - 1] + 2 * hhist[b] + hhist[b + 1];
+  let mb = 16, mv = Infinity;
+  for (let b = 15; b <= 22; b++) { const v = sm(b); if (v < mv) { mv = v; mb = b; } }   // 75..110
+  let a = mb, z = mb;                             // tengah dari lembah datar
+  while (a > 15 && sm(a - 1) <= mv + 2) a--;
+  while (z < 22 && sm(z + 1) <= mv + 2) z++;
+  return ((a + z) / 2) * 5 + 2.5;
 }
 function hueClass(h) {
+  if (h >= 30 && h < 160) return h < YG ? 2 : 3;
   for (let i = 0; i < COLORS.length; i++) for (const [a, z] of COLORS[i][3]) if (h >= a && h < z) return i + 1;
   return 0;
 }
@@ -104,7 +124,10 @@ function analyse() {
   }
   let acc = 0, p97 = 1;
   for (let b = 63; b >= 0; b--) { acc += vhist[b]; if (acc >= nsat * 0.03) { p97 = (b + 1) / 64; break; } }
-  const vthr = Math.max(MIN_V, 0.55 * p97);
+  const vthr = Math.max(MIN_V, VF * p97);
+  hhist.fill(0);
+  for (let i = 0; i < W * W; i++) if (hbuf[i] >= 0 && vbuf[i] >= vthr) hhist[(hbuf[i] / 5) | 0]++;
+  YG = findYG();
   for (let i = 0; i < W * W; i++) cls[i] = hbuf[i] >= 0 && vbuf[i] >= vthr ? hueClass(hbuf[i]) : 0;
   label.fill(0);
   const comps = [];
