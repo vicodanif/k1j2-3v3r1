@@ -43,6 +43,8 @@
   <button id="start">Nyalakan kamera</button>
   <div id="bar2">
     <button id="cam">📷 Kamera</button>
+    <label for="peka" title="Naikin kalau kotak redup/kena pantulan nggak kebaca, turunin kalau kebanyakan">Peka</label>
+    <input id="peka" type="range" min="1" max="9" step="1" value="5" style="max-width:110px">
     <label id="zoomLabel" for="zoom">Zoom</label>
     <input id="zoom" type="range" min="1" max="1" step="0.1" value="1">
     <span id="zoomVal"></span>
@@ -79,19 +81,29 @@ let best = null, lastSeen = 0, frozen = null;
 
 // klasifikasi satu piksel -> index warna + 1, atau 0. vthr = ambang terang (adaptif per frame)
 const vbuf = new Float32Array(W * W), hbuf = new Float32Array(W * W), vhist = new Uint32Array(64);
+const cbuf = new Float32Array(W * W), hraw = new Float32Array(W * W), chist = new Uint32Array(64);
 function hsv(r, g, b, i) {
   const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
   vbuf[i] = max / 255;
   const sat = max ? d / max : 0;
-  if (sat < MIN_S) { hbuf[i] = -1; return; }
+  cbuf[i] = d / 255;
+  if (d < 6) { hbuf[i] = hraw[i] = -1; return; }
   let h;
   if (max === r) h = ((g - b) / d) % 6; else if (max === g) h = (b - r) / d + 2; else h = (r - g) / d + 4;
   h *= 60; if (h < 0) h += 360;
-  hbuf[i] = (sat < MIN_S_WARM && (h < 25 || h > 255)) ? -1 : h;
+  hraw[i] = h;
+  hbuf[i] = (sat < MIN_S || (sat < MIN_S_WARM && (h < 25 || h > 255))) ? -1 : h;
 }
 // Ada game yang "kuning"-nya kuning-hijau (lime). Batas kuning/hijau dicari dari celah hue di frame itu.
 let YG = 92;
-const VF = +(new URLSearchParams(location.search).get('vf') || 0.38);   // ambang terang relatif
+const QS = new URLSearchParams(location.search);
+const VF = +(QS.get('vf') || 0.38);   // ambang terang relatif (mode lama)
+// Mode chroma: pantulan monitor = tambahan cahaya putih rata -> warna jadi pucat (saturasi turun),
+// tapi selisih kanal warna (max-min = chroma) hampir nggak berubah. Jadi kotak dideteksi dari chroma.
+const MODE = QS.get('m') || 'c', CMIN0 = +(QS.get('cmin') || 0.12), CWARM = +(QS.get('cw') || 0.2);
+// Slider "Peka" 1..9 (default 5): makin tinggi makin gampang kotak redup kebaca.
+let CF = +(QS.get('cf') || 0.16), CMIN = CMIN0;
+function setPeka(v) { CF = 0.26 - v * 0.02; CMIN = Math.max(0.06, CMIN0 - (v - 5) * 0.012); }
 const hhist = new Float32Array(72);          // 5 derajat per bin
 function findYG() {
   let lo = 0, hi = 0;
@@ -125,10 +137,27 @@ function analyse() {
   let acc = 0, p97 = 1;
   for (let b = 63; b >= 0; b--) { acc += vhist[b]; if (acc >= nsat * 0.03) { p97 = (b + 1) / 64; break; } }
   const vthr = Math.max(MIN_V, VF * p97);
+  const keep = new Uint8Array(W * W);
+  if (MODE === 'c') {
+    chist.fill(0); let nc = 0;
+    for (let i = 0; i < W * W; i++) if (cbuf[i] > 0.06) { chist[Math.min(63, (cbuf[i] * 64) | 0)]++; nc++; }
+    let a2 = 0, c97 = 1;
+    for (let b = 63; b >= 0; b--) { a2 += chist[b]; if (a2 >= nc * 0.03) { c97 = (b + 1) / 64; break; } }
+    const cthr = Math.max(CMIN, CF * c97);
+    for (let i = 0; i < W * W; i++) {
+      const h = hraw[i];
+      if (h < 0 || vbuf[i] < MIN_V) continue;
+      const warm = h < 25 || h > 255;
+      if (cbuf[i] >= (warm ? Math.max(cthr, CWARM) : cthr)) keep[i] = 1;
+    }
+    for (let i = 0; i < W * W; i++) hbuf[i] = keep[i] ? hraw[i] : -1;
+  } else {
+    for (let i = 0; i < W * W; i++) if (hbuf[i] >= 0 && vbuf[i] >= vthr) keep[i] = 1;
+  }
   hhist.fill(0);
-  for (let i = 0; i < W * W; i++) if (hbuf[i] >= 0 && vbuf[i] >= vthr) hhist[(hbuf[i] / 5) | 0]++;
+  for (let i = 0; i < W * W; i++) if (keep[i]) hhist[(hbuf[i] / 5) | 0]++;
   YG = findYG();
-  for (let i = 0; i < W * W; i++) cls[i] = hbuf[i] >= 0 && vbuf[i] >= vthr ? hueClass(hbuf[i]) : 0;
+  for (let i = 0; i < W * W; i++) cls[i] = keep[i] ? hueClass(hbuf[i]) : 0;
   label.fill(0);
   const comps = [];
   for (let start = 0; start < W * W; start++) {
@@ -155,12 +184,18 @@ function analyse() {
   if (side < 7) return { counts, total: 0 };                // terlalu kecil = teks/noise, bukan grid
   const nsq = squares.filter(a => a > med * 0.6 && a < med * 1.6).length;
   if (nsq < 3) return { counts, total: 0 };                  // butuh beberapa kotak seukuran
+  // Kotak terang kelihatan lebih gede di kamera (cahaya nyebar) -> ukuran acuan per warna.
+  const medC = {};
+  for (let c = 1; c <= COLORS.length; c++) {
+    const a = comps.filter(k => k.c === c && k.fill > 0.6 && k.w / k.h > 0.6 && k.w / k.h < 1.67 && k.area > med * 0.6 && k.area < med * 1.6).map(k => k.area).sort((x, y) => x - y);
+    if (a.length) medC[c] = a[a.length >> 1];
+  }
   let total = 0;
   for (const k of comps) {
     if (k.area < med * 0.4) continue;                       // noise
     if (Math.min(k.w, k.h) < side * 0.6) continue;           // garis tipis (progress bar dll)
     if (k.fill < 0.3 || (k.area < med * 1.5 && k.fill < 0.45)) continue;
-    const n = Math.max(1, Math.round(k.area / med));         // kotak nempel dihitung sesuai luas
+    const n = Math.max(1, Math.round(k.area / Math.max(med, medC[k.c] || 0)));   // kotak nempel dihitung sesuai luas
     const name = COLORS[k.c - 1][0];
     counts[name] = (counts[name] || 0) + n; total += n;
   }
@@ -344,6 +379,8 @@ $('stage').addEventListener('click', async e => {
 $('start').onclick = startCamera;
 $('reset').onclick = () => { frozen = best = null; recent = []; tally = new Map(); streak = 0; render(null); statusEl.textContent = 'Arahkan kamera ke grid game, pas di dalam kotak.'; };
 $('size').oninput = layoutBox;
+{ const saved = +localStorage.getItem('peka') || 5; $('peka').value = saved; if (!QS.get('cf')) setPeka(saved);
+  $('peka').oninput = e => { setPeka(+e.target.value); localStorage.setItem('peka', e.target.value); }; }
 addEventListener('resize', layoutBox);
 layoutBox();
 
