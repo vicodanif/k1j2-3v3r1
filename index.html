@@ -107,6 +107,8 @@ const VF = +(QS.get('vf') || 0.38);   // ambang terang relatif (mode lama)
 const MODE = QS.get('m') || 'c', CMIN0 = +(QS.get('cmin') || 0.12), CWARM = +(QS.get('cw') || 0.2);
 // Slider "Peka" 1..9 (default 5): makin tinggi makin gampang kotak redup kebaca.
 let CF = +(QS.get('cf') || 0.16), CMIN = CMIN0;
+const RESCUE = QS.get('rescue') !== '0';   // selamatkan kotak pucat (kena silau)
+const R_MIN = +(QS.get('rmin') || 0.06), R_LO = +(QS.get('rlo') || 0.45), R_N = +(QS.get('rn') || 0.5), R_V = +(QS.get('rv') || 0.85);
 function setPeka(v) { CF = 0.26 - v * 0.02; CMIN = Math.max(0.06, CMIN0 - (v - 5) * 0.012); }
 const hhist = new Float32Array(72);          // 5 derajat per bin
 function findYG() {
@@ -135,6 +137,34 @@ function hueClass(h) {
   return 0;
 }
 
+// Kotak pucat (kena silau) cuma sebagian yang lolos ambang chroma. Di sekitar potongan itu dicek lagi
+// pakai ambang lebih rendah: kalau warnanya sama dan bentuknya jadi kotak seukuran, itu kotak beneran.
+function rescue(k, med, side, cthr, big, done, tv) {
+  const cx = k.x0 + k.w / 2, cy = k.y0 + k.h / 2;
+  for (const b of done) if (cx >= b[0] && cx <= b[2] && cy >= b[1] && cy <= b[3]) return false;   // potongan kotak yang sama
+  let hs = 0, hc = 0, n0 = 0;
+  for (let y = k.y0; y < k.y0 + k.h; y++) for (let x = k.x0; x < k.x0 + k.w; x++) {
+    const i = y * W + x; if (label[i] !== k.id) continue;
+    const a = hraw[i] * Math.PI / 180; hc += Math.cos(a); hs += Math.sin(a); n0++;
+  }
+  if (!n0) return false;
+  const hm = (Math.atan2(hs, hc) * 180 / Math.PI + 360) % 360;
+  const e = Math.round(side * 0.4), lo = cthr * R_LO;
+  const xa = Math.max(0, k.x0 - e), xb = Math.min(W - 1, k.x0 + k.w - 1 + e), ya = Math.max(0, k.y0 - e), yb = Math.min(W - 1, k.y0 + k.h - 1 + e);
+  let n = 0, vsum = 0, x0 = W, y0 = W, x1 = -1, y1 = -1;
+  for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
+    const i = y * W + x, h = hraw[i];
+    if (h < 0 || vbuf[i] < MIN_V || cbuf[i] < lo) continue;
+    const dh = Math.abs(h - hm); if (Math.min(dh, 360 - dh) > 20) continue;
+    if (big.has(label[i])) continue;                       // piksel kotak lain yang udah dihitung
+    n++; vsum += vbuf[i]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  const w = x1 - x0 + 1, h = y1 - y0 + 1;
+  const ok = n >= med * R_N && vsum / n >= tv * R_V && w / h > 0.6 && w / h < 1.67 && Math.max(w, h) <= side * 1.4 && n / (w * h) > 0.6;
+  if (ok) done.push([x0, y0, x1, y1]);
+  return ok;
+}
+
 // hitung kotak per warna di kanvas analisis
 function analyse() {
   const px = ctx.getImageData(0, 0, W, W).data;
@@ -149,12 +179,13 @@ function analyse() {
   for (let b = 63; b >= 0; b--) { acc += vhist[b]; if (acc >= nsat * 0.03) { p97 = (b + 1) / 64; break; } }
   const vthr = Math.max(MIN_V, VF * p97);
   const keep = new Uint8Array(W * W);
+  let cthr = MIN_V;
   if (MODE === 'c') {
     chist.fill(0); let nc = 0;
     for (let i = 0; i < W * W; i++) if (cbuf[i] > 0.06) { chist[Math.min(63, (cbuf[i] * 64) | 0)]++; nc++; }
     let a2 = 0, c97 = 1;
     for (let b = 63; b >= 0; b--) { a2 += chist[b]; if (a2 >= nc * 0.03) { c97 = (b + 1) / 64; break; } }
-    const cthr = Math.max(CMIN, CF * c97);
+    cthr = Math.max(CMIN, CF * c97);
     for (let i = 0; i < W * W; i++) {
       const h = hraw[i];
       if (h < 0 || vbuf[i] < MIN_V) continue;
@@ -186,7 +217,7 @@ function analyse() {
     }
     const w = x1 - x0 + 1, h = y1 - y0 + 1;
     if (strong < area * 0.4) continue;           // kebanyakan "biru lemah" = sel kosong kena silau, bukan kotak
-    comps.push({ c, area, w, h, x0, y0, fill: area / (w * h) });
+    comps.push({ id, c, area, w, h, x0, y0, fill: area / (w * h) });
   }
   for (let j = comps.length - 1; j >= 0; j--) if (OFF.has(COLORS[comps[j].c - 1][0])) comps.splice(j, 1);
   // ukuran kotak tipikal = median dari komponen yang bentuknya kotak
@@ -214,13 +245,23 @@ function analyse() {
   // Grid itu 2 dimensi. Kalau semua "kotak" ada di satu baris tipis = tulisan (layar ANSWER), bukan grid.
   if (gx1 - gx0 < side * 2.5 || gy1 - gy0 < side * 2.5) return { counts, total: 0 };
   const pad = side * 0.6;
+  const big = new Set(comps.filter(k => k.area >= med * 0.33).map(k => k.id)), done = [];
+  // Terang rata-rata kotak per warna: kotak kena silau malah lebih terang, sel kosong lebih gelap.
+  const colOf = new Map(comps.map(k => [k.id, k.c])), vs = new Float32Array(8), vn = new Float32Array(8);
+  for (let i = 0; i < W * W; i++) if (big.has(label[i])) { const c = colOf.get(label[i]); vs[c] += vbuf[i]; vn[c]++; }
+  const tileV = c => vn[c] ? vs[c] / vn[c] : 0;
   for (const k of comps) {
     if (!medC[k.c]) continue;                               // warna tanpa kotak utuh
-    if (k.area < Math.min(med, medC[k.c]) * 0.4) continue;  // noise (kotak redup lebih kecil di kamera)
     const cx = k.x0 + k.w / 2, cy = k.y0 + k.h / 2;
     if (cx < gx0 - pad || cx > gx1 + pad || cy < gy0 - pad || cy > gy1 + pad) continue;   // di luar grid
+    // Kotak redup/pucat (kena silau) kebaca lebih kecil. Yang bentuknya tetap kotak boleh lebih kecil.
+    const sq = k.fill > 0.6 && k.w / k.h > 0.6 && k.w / k.h < 1.67;
+    if (k.area < Math.min(med, medC[k.c]) * (sq ? 0.33 : 0.4)) {   // kecil: noise, atau kotak pucat kena silau
+      if (RESCUE && MODE === 'c' && k.area >= med * R_MIN && rescue(k, med, side, cthr, big, done, tileV(k.c))) { counts[COLORS[k.c - 1][0]] = (counts[COLORS[k.c - 1][0]] || 0) + 1; total++; }
+      continue;
+    }
     if (Math.max(k.w, k.h) > side * 7 && k.fill > 0.7) continue;                         // batang panjang = bar
-    if (Math.min(k.w, k.h) < side * 0.6) continue;           // garis tipis (progress bar dll)
+    if (Math.min(k.w, k.h) < side * (sq ? 0.45 : 0.6)) continue;   // garis tipis (progress bar dll)
     if (k.fill < 0.3 || (k.area < med * 1.5 && k.fill < 0.45)) continue;
     const n = Math.max(1, Math.round(k.area / Math.max(med, medC[k.c] || 0)));   // kotak nempel dihitung sesuai luas
     const name = COLORS[k.c - 1][0];
@@ -271,6 +312,21 @@ function pickBest(entries) {            // entries: [{n, r}]
   for (const e of entries) { const sc = e.n * e.r.total * e.r.total; if (sc > topScore) { topScore = sc; top = e; } }
   return top && top.r;
 }
+// Hasil per warna: mulai dari bacaan paling lengkap, lalu naikin warna yang angka lebih besarnya
+// kebaca di minimal 25% frame (kotak yang kadang hilang tetap kehitung).
+function perColor(entries) {
+  let N = 0; const hist = {};
+  for (const e of entries) { N += e.n; for (const [name] of COLORS) { const v = e.r.counts[name] || 0, m = hist[name] || (hist[name] = new Map()); m.set(v, (m.get(v) || 0) + e.n); } }
+  const counts = {}; let total = 0;
+  const full = pickBest(entries);              // bacaan paling lengkap (cara lama)
+  for (const [name] of COLORS) {
+    const m = hist[name]; if (!m) continue;
+    let pick = (full && full.counts[name]) || 0;
+    for (const [v, n] of m) if (v > pick && n >= N * 0.25) pick = v;
+    if (pick) { counts[name] = pick; total += pick; }
+  }
+  return { counts, total };
+}
 function modeOf(list) {
   const m = new Map();
   for (const r of list) { const k = sig(r.counts), e = m.get(k); if (e) e.n++; else m.set(k, { n: 1, r }); }
@@ -288,7 +344,7 @@ function tick(now) {
         if (streak >= 3) {                               // grid lagi tampil
           const k = sig(reading.counts), t = tally.get(k);
           tally.set(k, t ? { n: t.n + 1, r: reading } : { n: 1, r: reading });
-          best = tally.size > 1 ? pickBest(tally.values()) : modeOf(recent);   // makin lama makin stabil
+          best = perColor([...tally.values()]);                 // makin lama makin stabil
           box.classList.add('seen');
           render(best.counts, true);
           statusEl.textContent = 'Kebaca ' + best.total + ' kotak…';
@@ -296,8 +352,7 @@ function tick(now) {
       } else {
         streak = 0;
         if (best && now - lastSeen > HOLD_MS) {          // grid hilang -> bekukan hasil
-          const top = pickBest(tally.values());
-          frozen = top ? top.counts : best.counts;
+          frozen = perColor([...tally.values()]).counts;
           best = null; recent = []; tally = new Map();
           box.classList.remove('seen');
           speak(frozen);
