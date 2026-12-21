@@ -26,6 +26,9 @@
   #bar2 { position: absolute; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom, 0) + 64px); padding: 0 14px; display: none; gap: 10px; align-items: center; }
   #bar2 button { font-size: 13px; padding: 8px 10px; background: rgba(255,255,255,.85); }
   #zoomLabel, #zoom, #zoomVal { display: none; }
+  #cols { display: flex; gap: 6px; margin-left: auto; }
+  #cols b { width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; display: block; }
+  #cols b.off { opacity: .2; border-color: transparent; }
   #status { bottom: calc(env(safe-area-inset-bottom, 0) + 118px) !important; }
   button { font: inherit; font-weight: 700; font-size: 15px; padding: 10px 14px; border-radius: 12px; border: 0; background: #fff; color: #000; }
   #start { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 20px; padding: 16px 26px; }
@@ -44,7 +47,8 @@
   <div id="bar2">
     <button id="cam">📷 Kamera</button>
     <label for="peka" title="Naikin kalau kotak redup/kena pantulan nggak kebaca, turunin kalau kebanyakan">Peka</label>
-    <input id="peka" type="range" min="1" max="9" step="1" value="5" style="max-width:110px">
+    <input id="peka" type="range" min="1" max="9" step="1" value="5" style="max-width:90px">
+    <span id="cols" title="Tap titik warna buat matiin warna yang nggak ada di game"></span>
     <label id="zoomLabel" for="zoom">Zoom</label>
     <input id="zoom" type="range" min="1" max="1" step="0.1" value="1">
     <span id="zoomVal"></span>
@@ -66,7 +70,7 @@ const COLORS = [              // [nama, label, warna chip, rentang hue derajat]
   ['red',    'MERAH',  '#f87171', [[0, 18], [335, 360]]],
   ['yellow', 'KUNING', '#facc15', [[30, 92]]],     // batas kuning/hijau (92) digeser otomatis per frame
   ['green',  'HIJAU',  '#4ade80', [[92, 160]]],
-  ['blue',   'BIRU',   '#60a5fa', [[182, 255]]],
+  ['blue',   'BIRU',   '#60a5fa', [[160, 256]]],   // 160..180 = biru lemah (lihat WEAK_LO)
   ['purple', 'UNGU',   '#c084fc', [[256, 334]]],
 ];
 
@@ -118,8 +122,15 @@ function findYG() {
   while (z < 22 && sm(z + 1) <= mv + 2) z++;
   return ((a + z) / 2) * 5 + 2.5;
 }
+// Biru cyan: tepi kotaknya jatuh di hue 160..180, tapi sel kosong yang kena silau juga di situ.
+// Jadi 160..180 = "biru lemah": cuma ikut dihitung kalau nempel ke kotak biru beneran (hue >= 180).
+const WEAK_LO = 160, WEAK_HI = 180;
+// Warna yang dimatiin user (titik warna di bawah) nggak pernah dihitung.
+// Default merah & ungu mati: game-nya cuma kuning/hijau/biru, merah biasanya barang di ruangan.
+const OFF = new Set((localStorage.getItem('off') ?? 'red,purple').split(',').filter(Boolean));
 function hueClass(h) {
-  if (h >= 30 && h < 160) return h < YG ? 2 : 3;
+  if (h >= 30 && h < WEAK_LO) return h < YG ? 2 : 3;
+  if (h >= WEAK_LO && h < 256) return 4;
   for (let i = 0; i < COLORS.length; i++) for (const [a, z] of COLORS[i][3]) if (h >= a && h < z) return i + 1;
   return 0;
 }
@@ -163,19 +174,21 @@ function analyse() {
   for (let start = 0; start < W * W; start++) {
     if (!cls[start] || label[start]) continue;
     const c = cls[start], id = comps.length + 1;
-    let sp = 0, area = 0, x0 = W, y0 = W, x1 = 0, y1 = 0;
+    let sp = 0, area = 0, strong = 0, x0 = W, y0 = W, x1 = 0, y1 = 0;
     stack[sp++] = start; label[start] = id;
     while (sp) {
       const i = stack[--sp], x = i % W, y = (i / W) | 0;
-      area++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      area++; if (c !== 4 || hbuf[i] >= WEAK_HI) strong++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
       if (x > 0     && cls[i - 1] === c && !label[i - 1]) { label[i - 1] = id; stack[sp++] = i - 1; }
       if (x < W - 1 && cls[i + 1] === c && !label[i + 1]) { label[i + 1] = id; stack[sp++] = i + 1; }
       if (y > 0     && cls[i - W] === c && !label[i - W]) { label[i - W] = id; stack[sp++] = i - W; }
       if (y < W - 1 && cls[i + W] === c && !label[i + W]) { label[i + W] = id; stack[sp++] = i + W; }
     }
     const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    if (strong < area * 0.4) continue;           // kebanyakan "biru lemah" = sel kosong kena silau, bukan kotak
     comps.push({ c, area, w, h, x0, y0, fill: area / (w * h) });
   }
+  for (let j = comps.length - 1; j >= 0; j--) if (OFF.has(COLORS[comps[j].c - 1][0])) comps.splice(j, 1);
   // ukuran kotak tipikal = median dari komponen yang bentuknya kotak
   const squares = comps.filter(k => k.area >= 12 && k.fill > 0.6 && k.w / k.h > 0.6 && k.w / k.h < 1.67).map(k => k.area).sort((a, b) => a - b);
   const counts = {};
@@ -194,12 +207,16 @@ function analyse() {
   // Area grid = kotak-kotak yang bentuknya pas (seukuran median). Yang di luar area itu
   // (progress bar, judul, tulisan) nggak dihitung, walau kelihatan tebal di kamera.
   let gx0 = W, gy0 = W, gx1 = 0, gy1 = 0;
-  for (const k of comps) if (k.area >= med * 0.6 && k.fill > 0.45 && Math.min(k.w, k.h) >= side * 0.6 && Math.max(k.w, k.h) / Math.min(k.w, k.h) <= 2.5) {
+  // Warna yang nggak punya satu pun kotak utuh seukuran = barang di ruangan / pantulan, bukan kotak game.
+  for (const k of comps) if (medC[k.c] && k.area >= med * 0.6 && k.fill > 0.45 && Math.min(k.w, k.h) >= side * 0.6 && Math.max(k.w, k.h) / Math.min(k.w, k.h) <= 2.5) {
     gx0 = Math.min(gx0, k.x0); gy0 = Math.min(gy0, k.y0); gx1 = Math.max(gx1, k.x0 + k.w); gy1 = Math.max(gy1, k.y0 + k.h);
   }
+  // Grid itu 2 dimensi. Kalau semua "kotak" ada di satu baris tipis = tulisan (layar ANSWER), bukan grid.
+  if (gx1 - gx0 < side * 2.5 || gy1 - gy0 < side * 2.5) return { counts, total: 0 };
   const pad = side * 0.6;
   for (const k of comps) {
-    if (k.area < med * 0.4) continue;                       // noise
+    if (!medC[k.c]) continue;                               // warna tanpa kotak utuh
+    if (k.area < Math.min(med, medC[k.c]) * 0.4) continue;  // noise (kotak redup lebih kecil di kamera)
     const cx = k.x0 + k.w / 2, cy = k.y0 + k.h / 2;
     if (cx < gx0 - pad || cx > gx1 + pad || cy < gy0 - pad || cy > gy1 + pad) continue;   // di luar grid
     if (Math.max(k.w, k.h) > side * 7 && k.fill > 0.7) continue;                         // batang panjang = bar
@@ -391,6 +408,12 @@ $('reset').onclick = () => { frozen = best = null; recent = []; tally = new Map(
 $('size').oninput = layoutBox;
 { const saved = +localStorage.getItem('peka') || 5; $('peka').value = saved; if (!QS.get('cf')) setPeka(saved);
   $('peka').oninput = e => { setPeka(+e.target.value); localStorage.setItem('peka', e.target.value); }; }
+for (const [name, , bg] of COLORS) {               // titik warna: tap = matiin/nyalain warna itu
+  const d = document.createElement('b'); d.style.background = bg; d.classList.toggle('off', OFF.has(name));
+  d.onclick = e => { e.stopPropagation(); OFF.has(name) ? OFF.delete(name) : OFF.add(name); d.classList.toggle('off', OFF.has(name));
+    localStorage.setItem('off', [...OFF].join(',')); $('reset').onclick(); };
+  $('cols').appendChild(d);
+}
 addEventListener('resize', layoutBox);
 layoutBox();
 
