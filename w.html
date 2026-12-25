@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="id" data-page="color">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,6 +12,12 @@
   button { font: inherit; font-weight: 700; font-size: 15px; padding: 11px 16px; border-radius: 10px; border: 0; background: #252a31; color: #fff; cursor: pointer; }
   button:hover { background: #323943; }
   button:focus-visible { outline: 3px solid #7dd3fc; outline-offset: 2px; }
+  nav { display: flex; gap: 4px; border-bottom: 1px solid #2a3038; }
+  nav a { color: #aeb4bd; text-decoration: none; font-weight: 700; padding: 10px 14px; border-bottom: 3px solid transparent; }
+  nav a:hover { color: #fff; }
+  nav a[aria-current] { color: #fff; border-color: #fff; }
+  nav a:focus-visible { outline: 3px solid #7dd3fc; outline-offset: -3px; }
+  html[data-page="color"] .ms, html[data-page="ms"] .color { display: none; }
   button.main { background: #fff; color: #000; }
   button[hidden] { display: none; }
   #view { width: 100%; background: #000; border-radius: 12px; display: block; aspect-ratio: 16/9; object-fit: contain; }
@@ -34,17 +40,19 @@
 </style>
 </head>
 <body>
+<nav><a id="navcolor" href="w.html">Hitung warna</a><a id="navms" href="m.html">Minesweeper</a></nav>
 <header>
   <button class="main" id="pick">Pilih window</button>
   <button id="pip" hidden>Angka melayang</button>
-  <button id="voice">Suara: mati</button>
+  <button id="voice" class="color">Suara: mati</button>
   <button id="reset">Reset</button>
 </header>
 <div id="out"><div class="result"></div><div class="status">Klik "Pilih window", lalu pilih window game-nya.</div></div>
 <canvas id="view" width="960" height="540"></canvas>
 <div id="help">
-  <p><b>Cara pakai:</b> buka di Chrome atau Edge di PC yang sama dengan game. Pilih window game, lalu klik "Angka melayang" supaya angkanya selalu kelihatan di atas game.</p>
-  <p><b>Minesweeper:</b> begitu papannya kelihatan, halaman ini pindah mode sendiri. Hijau ✓ aman dibuka, merah ✕ bom, kuning ? tebakan paling kecil risikonya. Buka "Angka melayang" waktu papannya sudah muncul supaya jendelanya cukup besar.</p>
+  <p class="color"><b>Cara pakai:</b> buka di Chrome atau Edge di PC yang sama dengan game. Pilih window game, lalu klik "Angka melayang" supaya angkanya selalu kelihatan di atas game.</p>
+  <p class="ms"><b>Cara pakai:</b> buka di Chrome atau Edge di PC yang sama dengan game. Pilih window game, buka papannya, lalu klik "Papan melayang" supaya petunjuknya selalu kelihatan di atas game.</p>
+  <p class="ms"><b>Hijau ✓</b> aman dibuka. <b>Merah ✕</b> bom. <b>Kuning ?</b> tebakan yang risikonya paling kecil. Titik (·) artinya angkanya belum kebaca, jadi nggak dipakai buat ngitung.</p>
   <p>Kalau gambarnya hitam, ubah mode layar game ke <b>Borderless</b> atau <b>Windowed</b>, atau pilih "Seluruh layar". Gambar diproses di komputer kamu, nggak dikirim ke mana-mana.</p>
 </div>
 
@@ -267,12 +275,32 @@ class Rounds {
 // ---- Minesweeper: baca papan dari gambar ----
 const dist = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
 const median = a => a.sort((x, y) => x - y)[a.length >> 1];
-// Warna angka 1-8, disimpan sebagai arah dari warna dasar kotak (tahan blur & kompresi).
-// Satu baris per tampilan game; yang paling cocok dengan papan dipilih sendiri.
-const THEMES = [
-  [[150, 255, 255], [140, 248, 176], [244, 236, 116], [255, 162, 94], [238, 127, 116], [226, 122, 216], [223, 232, 232], [223, 232, 232]],     // Defuse Bomb
-  [[90, 176, 255], [127, 216, 164], [232, 131, 125], [176, 140, 255], [231, 192, 107], [111, 214, 196], [236, 238, 242], [166, 175, 187]]];   // tampilan lama
-const HIDDEN = [[3, 36, 40], [42, 49, 64]];            // warna kotak tertutup tiap tampilan, buat bantu milih palet
+// Angka dibaca dari dua petunjuk: arah warna (dari warna dasar kotak) dan bentuk (6x9 petak + lebar). Salah satu melenceng, yang lain nahan.
+const INK = [[150, 255, 255], [140, 248, 176], [244, 236, 116], [255, 162, 94], [238, 127, 116], [226, 122, 216], [223, 232, 232], [223, 232, 232]];
+/*SHAPES*/const SHAPES = [[1,0.46,"799997899998236998126998126998126998126998126998115998"],
+  [2,0.78,"268851799994574697122696124994138962289732699987799998"],
+  [3,0.77,"689986699996235993138962139995125798453599899996589972"],
+  [4,0.93,"114941128821159621289542597793898997999999334894112782"],
+  [5,0.79,"389995499885596332598752599995345698443598898996599973"],
+  [6,0.82,"147984399894696442896752999995896598794498598897269983"],
+  [7,0.81,"899998998999971596430893002981005960018930039810059500"],
+  [8,0.83,"168861498895793397597795499994795598991199797797289982"],
+  [1,0.47,"113798248999899999875899223899123899113899112899112898"],
+  [2,0.69,"258862599996794498232598124994149962389632699887899998"],
+  [3,0.67,"268851699994574795126994127994123598673598798996279862"],
+  [4,0.73,"012772115992139992279993497893897995999999345894112782"],
+  [5,0.68,"388885499885596432799973797896333498563498797896389972"],
+  [6,0.67,"147862499895795464898863999896995498895498598797269973"],
+  [7,0.69,"899998788998111793003960017920029710049500069300079200"],
+  [8,0.67,"168851598895793396498893399993794497992299797797279972"],
+  [1,0.69,"138831799941899941359941249941249942249942789987899999"],
+  [2,0.79,"489851899994544896122795124993138962389732899987999998"],
+  [3,0.76,"489972799996444697137995149995124698654698999996478752"],
+  [4,0.87,"013872127993149993288993695893998997899998334894112792"],
+  [5,0.78,"699986799886796432799873688997334698544698898996689862"],
+  [6,0.81,"136883389884697542898873898997895598795598598896268872"],
+  [7,0.8,"899998899999111697001993005981019940059810199400498100"],
+  [8,0.8,"168961698896794397599794399993794698992299799896168761"]];/*END*/
 function flatColors(px, W, H) {                      // warna polos yang paling banyak = calon warna kotak tertutup
   const m = new Map();
   for (let y = 1; y < H; y += 3) for (let x = 1; x < W; x += 3) {
@@ -344,7 +372,7 @@ function minesAt(px, W, H, refs) {
     base = [0, 1, 2].map(z => median(dark.map(c => c.t[z])));
     for (let grow = true; grow;) {                   // baris/kolom tepi yang sudah kebuka semua
       grow = false;
-      const line = (n, fn) => { let k = 0; for (let q = 0; q < n; q++) { const c = fn(q); if (c && (c.hid || boom(c) || like(c) || (dist(c.t, base) < 12 && lined(c)))) k++; } return k === n; };
+      const line = (n, fn) => { let k = 0; for (let q = 0; q < n; q++) { const c = fn(q); if (c && (c.hid || boom(c) || like(c) || dist(c.t, base) < 12) && lined(c)) k++; } return k === n; };
       const nw = i1 - i0 + 1, nh = j1 - j0 + 1; if (nw > 40 || nh > 40) return no;
       if (line(nh, q => look(i0 - 1, j0 + q))) { i0--; grow = true; }
       else if (line(nh, q => look(i1 + 1, j0 + q))) { i1++; grow = true; }
@@ -366,8 +394,8 @@ function minesAt(px, W, H, refs) {
   });
   if (bright.length > 1) return no;                  // paling banyak satu kotak yang lagi disorot kursor
   if (digits.length) {
-    const fit = THEMES.map((t, k) => { const v = digits.map(d => digit(d[1], base, t, k)); return { v, e: v.reduce((n, q) => n + q[1], 0) / v.length + dist(ref, HIDDEN[k]) / 300 }; }).sort((a, b) => a.e - b.e)[0];
-    digits.forEach((d, k) => { d[0].v = fit.v[k][0]; if (fit.v[k][0] < 0) odd++; });
+    let un = 0; for (const [o, g] of digits) { o.v = digit(g, base); if (o.v < 0) un++; }
+    if (un > 3 && un > digits.length * 0.3) return no;
   }
   if (odd > cells.length * 0.03) return no;
   const c = look(i0, j0); return { rows, cols, cells, pw: c.pw, ph: c.ph };
@@ -382,19 +410,22 @@ function glyph(px, W, c, base) {                     // gambar di tengah kotak: 
   }
   if (n < c.pw * c.ph * 0.008 || top < 45) return null;
   for (const [x, y, m] of on) if (m > top * 0.45) { X0 = Math.min(X0, x); X1 = Math.max(X1, x); Y0 = Math.min(Y0, y); Y1 = Math.max(Y1, y); }
-  let left = 0; const gw = X1 - X0 + 1, gh = Y1 - Y0 + 1;                               // 6 & 8 punya garis kiri di tengah, 2 & 7 nggak
-  for (const [x, y, m] of on) if (x < X0 + gw * 0.3 && y >= Y0 + gh * 0.36 && y <= Y0 + gh * 0.5) left = Math.max(left, m / top);
-  return { sum, top, left };
+  const gw = X1 - X0 + 1, gh = Y1 - Y0 + 1, a = new Float64Array(54), k = new Float64Array(54);
+  for (let v = 0; v < 18; v++) for (let u = 0; u < 12; u++) {          // ukuran disamakan, posisi di antara piksel dirata-rata
+    const fx = Math.max(X0, Math.min(X1, X0 + (u + 0.5) / 12 * gw - 0.5)), fy = Math.max(Y0, Math.min(Y1, Y0 + (v + 0.5) / 18 * gh - 0.5)), ix = Math.floor(fx), iy = Math.floor(fy); let t = 0;
+    for (const [dx, dy, w] of [[0, 0, (1 - fx + ix) * (1 - fy + iy)], [1, 0, (fx - ix) * (1 - fy + iy)], [0, 1, (1 - fx + ix) * (fy - iy)], [1, 1, (fx - ix) * (fy - iy)]]) { if (!w) continue; const q = ((iy + dy) * W + ix + dx) * 4; t += w * Math.max(0, px[q] - base[0], px[q + 1] - base[1], px[q + 2] - base[2]); }
+    const z = (v >> 1) * 6 + (u >> 1); a[z] += Math.min(1, t / top); k[z]++;
+  }
+  return { sum, top, form: Array.from(a, (z, i) => z / k[i]), wide: gw / gh };
 }
-function digit(m, base, theme, old) {
-  const unit = v => { const l = Math.hypot(...v); return v.map(z => z / l); }, clip = v => Math.max(-0.04, Math.min(0.04, v)), u = unit(m.sum); let best = 0, bs = 1e9;
-  theme.forEach((c, k) => {
-    const w = unit(c.map((z, i) => z - base[i])); let s = Math.hypot(u[0] - w[0], u[1] - w[1], u[2] - w[2]);
-    if (k === 1 || k === 6) s += clip((m.left - 0.6) * 0.2); if (k === 5 || k === 7) s -= clip((m.left - 0.6) * 0.2);
-    if (old && k === 6) s -= clip((m.top - 180) * 0.002); if (old && k === 7) s += clip((m.top - 180) * 0.002);     // di tampilan lama 7 putih terang, 8 abu-abu
-    if (s < bs) { bs = s; best = k + 1; }
-  });
-  return [bs < 0.3 ? best : -3, Math.max(0, bs)];
+function digit(m, base) {                            // -> 1-8, atau -4 kalau ragu (kotaknya dilewati, bukan ditebak)
+  const unit = v => { const l = Math.hypot(...v) || 1; return v.map(z => z / l); }, u = unit(m.sum), sc = INK.map(() => 9);
+  for (const [n, wide, form] of SHAPES) {
+    const w = unit(INK[n - 1].map((z, i) => z - base[i])); let e = 0; for (let i = 0; i < 54; i++) e += (m.form[i] - form.charCodeAt(i) / 10 + 4.8) ** 2;
+    sc[n - 1] = Math.min(sc[n - 1], Math.sqrt(e / 54) + Math.abs(m.wide - wide) * 0.5 + Math.min(0.5, Math.hypot(u[0] - w[0], u[1] - w[1], u[2] - w[2])) * 0.8);
+  }
+  const o = sc.map((e, i) => [e, i + 1]).sort((a, b) => a[0] - b[0]);
+  return o[0][0] < 0.62 && o[1][0] - o[0][0] > 0.03 ? o[0][1] : -4;
 }
 
 // ---- Minesweeper: hitung kotak yang pasti aman / pasti bom ----
@@ -403,7 +434,7 @@ function solveMines(b) {
   let cons = [], odd = 0;                             // odd: angka mustahil (ketutup kursor), diabaikan kalau cuma 1-2
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const n = cells[r * cols + c].v; if (n < 0) continue; const s = []; let skip = false;
-    for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++) for (let x = Math.max(0, c - 1); x <= Math.min(cols - 1, c + 1); x++) { const v = cells[y * cols + x].v; if (v === -1) s.push(y * cols + x); else if (v < -1) skip = true; }
+    for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++) for (let x = Math.max(0, c - 1); x <= Math.min(cols - 1, c + 1); x++) { const v = cells[y * cols + x].v; if (v === -1) s.push(y * cols + x); else if (v === -2 || v === -3) skip = true; }
     if (skip) continue; if (n > s.length) { if (++odd > 2) return { bad: true }; continue; } if (s.length) cons.push({ s, n });
   }
   const res = () => { const safe = [], mine = []; let left = 0; for (let i = 0; i < N; i++) if (cells[i].v === -1) { if (val[i] === 0) safe.push(i); else if (val[i] === 1) mine.push(i); else left++; } return { safe, mine, left }; };
@@ -449,14 +480,15 @@ const $ = id => document.getElementById(id);
 const view = $('view'), vctx = view.getContext('2d');
 const work = document.createElement('canvas'), wctx = work.getContext('2d', { willReadFrequently: true });
 const MAXW = 1920, rounds = new Rounds();
-let mode = 'color', ms = null, msRoi = null, msKey = '', msMiss = 0, plan = null;
+const PAGE = document.documentElement.dataset.page;
+let mode = PAGE, ms = null, msRoi = null, msKey = '', msMiss = 0, plan = null;
 let stream = null, frame = null, video = null, roi = null, ticks = 0, dark = 0, pipWin = null, lastHtml = '', session = 0;
 
 function outputs() { const a = [$('out')]; if (pipWin) a.push(pipWin.document.getElementById('out')); return a.filter(Boolean); }
 function mineHtml() {
   const { cells, cols } = ms, safe = new Set(plan.safe), mine = new Set(plan.mine); let wrong = 0;
   const b = cells.map((c, i) => {
-    if (c.v >= 0) return `<i class="o">${c.v || ''}</i>`; if (c.v === -2) return '<i class="m">✕</i>';
+    if (c.v >= 0 || c.v === -4) return `<i class="o">${c.v < 0 ? '·' : c.v || ''}</i>`; if (c.v === -2) return '<i class="m">✕</i>';
     if (safe.has(i)) { if (c.flag) wrong++; return `<i class="s${c.flag ? ' w' : ''}">✓</i>`; }
     return mine.has(i) ? '<i class="m">✕</i>' : i === plan.guess ? '<i class="g">?</i>' : `<i>${c.flag ? '⚑' : ''}</i>`;
   }).join('');
@@ -469,6 +501,8 @@ function mineHtml() {
   return `<div class="board" style="grid-template-columns:repeat(${cols},1fr)">${b}</div><div class="status">${t}</div>`;
 }
 function show(text) {
+  if (!text && PAGE === 'color' && mode === 'ms') text = 'Ini papan Minesweeper. Buka menu Minesweeper di atas.';
+  if (!text && PAGE === 'ms' && !ms) text = 'Nunggu papan Minesweeper muncul.';
   const r = rounds.best || rounds.frozen, live = !!rounds.best;
   const chips = r ? COLORS.filter(c => r.counts[c[0]]).map(c => `<div class="chip" style="background:${c[2]}">${r.counts[c[0]]}<small>${c[1]}</small></div>`).join('') : '';
   const status = text || (live ? `Kebaca ${r.total} kotak` : r ? 'Hasil terakhir. Nunggu grid berikutnya.' : 'Nunggu grid muncul.');
@@ -503,7 +537,9 @@ function grabMines(src, sw, sh) {
   const a = msRoi || { x: 0, y: 0, w: sw, h: sh }, k = Math.min(1, MAXW / a.w), w = Math.max(1, Math.round(a.w * k)), h = Math.max(1, Math.round(a.h * k));
   if (work.width !== w || work.height !== h) { work.width = w; work.height = h; }
   wctx.drawImage(src, a.x, a.y, a.w, a.h, 0, 0, w, h);
-  const r = detectMines(wctx.getImageData(0, 0, w, h).data, w, h); if (!r) return null;
+  const data = wctx.getImageData(0, 0, w, h).data, r = detectMines(data, w, h);
+  if (PAGE === 'ms' && !msRoi) { let m = 0; for (let i = 0; i < data.length; i += 4 * 997) m = Math.max(m, data[i], data[i + 1], data[i + 2]); dark = m < 8 ? dark + 1 : 0; }
+  if (!r) return null;
   for (const c of r.cells) { c.x = c.x / k + a.x; c.y = c.y / k + a.y; } r.pw /= k; r.ph /= k;
   const xs = r.cells.map(c => c.x), ys = r.cells.map(c => c.y), mx = r.pw * 2, my = r.ph * 2, x = Math.max(0, Math.floor(Math.min(...xs) - mx)), y = Math.max(0, Math.floor(Math.min(...ys) - my));
   if (!msRoi) msRoi = { x, y, w: Math.min(sw, Math.ceil(Math.max(...xs) + mx)) - x, h: Math.min(sh, Math.ceil(Math.max(...ys) + my)) - y };
@@ -512,7 +548,7 @@ function grabMines(src, sw, sh) {
 // Papan Minesweeper kelihatan -> pindah mode sendiri. Hilang -> balik ke hitung warna.
 function mineStep(src, sw, sh) {
   const r = grabMines(src, sw, sh);
-  if (!r) { msRoi = null; if (++msMiss > 6) { mode = 'color'; ms = plan = null; msKey = ''; } return; }
+  if (!r) { msRoi = null; if (++msMiss > 6) { mode = PAGE; ms = plan = null; msKey = ''; } return; }
   msMiss = 0; if (mode !== 'ms') { mode = 'ms'; ms = null; rounds.clear(); roi = null; }
   const key = r.cols + ':' + r.cells.map(c => c.v + (c.flag ? 'f' : '')).join();
   if (key === msKey) { if (!ms || ms.key !== key) { plan = solveMines(r); if (!plan.safe) { plan.safe = []; plan.mine = []; } } ms = r; ms.key = key; }   // 2x bacaan sama baru dipakai
@@ -528,21 +564,22 @@ function preview(src, sw, sh, r) {
   const w = 960, h = Math.round(960 * sh / sw);
   if (view.height !== h) { view.height = h; view.style.aspectRatio = `${sw}/${sh}`; }
   vctx.drawImage(src, 0, 0, w, h);
-  if (mode === 'ms') { if (ms) drawMines(w / sw); return; }
+  if (mode === 'ms') { if (ms && PAGE === 'ms') drawMines(w / sw); return; }
   if (!r) return;
   const k = w / sw, bw = r.sw * k + 4, bh = r.sh * k + 4; vctx.lineWidth = 2; vctx.strokeStyle = '#fff';
   for (const c of r.cells) vctx.strokeRect(c.x * k - bw / 2, c.y * k - bh / 2, bw, bh);
 }
+function darkCheck() { show(dark > 20 ? 'Gambarnya hitam. Ubah game ke Borderless atau Windowed, atau pilih seluruh layar.' : ''); }
 function step(now) {
   const src = frame || (video && video.videoWidth ? video : null); if (!src) return;
   const sw = src.displayWidth || src.videoWidth || src.width, sh = src.displayHeight || src.videoHeight || src.height;
   ticks++;
   if (mode === 'ms' || ticks % (rounds.best ? 20 : 5) === 1) mineStep(src, sw, sh);
-  if (mode === 'ms') { preview(src, sw, sh); show(); return; }
+  if (mode === 'ms') { preview(src, sw, sh); darkCheck(); return; }
   const r = grab(src, sw, sh); if (r && r.total > 35 && ticks % 5 !== 1) { mineStep(src, sw, sh); if (mode === 'ms') return; }
   const locked = rounds.push(r, now);
   preview(src, sw, sh, r);
-  show(dark > 20 ? 'Gambarnya hitam. Ubah game ke Borderless atau Windowed, atau pilih seluruh layar.' : '');
+  darkCheck();
   if (locked) speak(rounds.frozen.counts);
   window.__last = { reading: r && r.counts, best: rounds.best && rounds.best.counts, frozen: rounds.frozen && rounds.frozen.counts };
 }
@@ -552,7 +589,7 @@ function stop(text) {
   if (stream) stream.getTracks().forEach(t => t.stop());
   if (frame && frame.close) frame.close();
   if (video) video.srcObject = null;
-  stream = frame = video = roi = msRoi = ms = plan = null; mode = 'color'; msKey = ''; dark = 0; show(text);
+  stream = frame = video = roi = msRoi = ms = plan = null; mode = PAGE; msKey = ''; dark = 0; show(text);
 }
 async function pick() {
   let s;
@@ -578,13 +615,14 @@ function speak(counts) {
   u.lang = 'id-ID'; u.rate = 1.4; speechSynthesis.cancel(); speechSynthesis.speak(u);
 }
 $('voice').onclick = () => { voice = !voice; $('voice').textContent = 'Suara: ' + (voice ? 'nyala' : 'mati'); };
-$('reset').onclick = () => { rounds.clear(); roi = msRoi = ms = plan = null; mode = 'color'; msKey = ''; show(); };
+$('reset').onclick = () => { rounds.clear(); roi = msRoi = ms = plan = null; mode = PAGE; msKey = ''; show(); };
 $('pick').onclick = pick;
+$('nav' + PAGE).setAttribute('aria-current', 'page'); if (PAGE === 'ms') $('pip').textContent = 'Papan melayang';
 if (window.documentPictureInPicture) {
   $('pip').hidden = false;
   $('pip').onclick = async () => {
     if (pipWin) { pipWin.close(); return; }
-    pipWin = await documentPictureInPicture.requestWindow(mode === 'ms' ? { width: 360, height: 430 } : { width: 380, height: 160 });
+    pipWin = await documentPictureInPicture.requestWindow(PAGE === 'ms' ? { width: 360, height: 430 } : { width: 380, height: 160 });
     const d = pipWin.document; d.head.appendChild($('chipcss').cloneNode(true));
     d.body.style.cssText = 'margin:0;padding:12px;background:#0b0d10;color:#fff';
     const o = d.createElement('div'); o.id = 'out'; d.body.appendChild(o); lastHtml = ''; show();
