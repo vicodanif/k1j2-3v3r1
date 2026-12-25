@@ -45,9 +45,8 @@
 // ---- Deteksi: cari kotak berwarna seukuran yang jaraknya rapi seperti grid ----
 const COLORS = [['red', 'MERAH', '#f87171'], ['yellow', 'KUNING', '#facc15'], ['green', 'HIJAU', '#4ade80'], ['blue', 'BIRU', '#60a5fa'], ['purple', 'UNGU', '#c084fc']];
 let buf = { n: 0 };
-function classOf(r, g, b) {
-  const mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b), d = mx - mn;
-  if (d < 33 || mx < 50 || d < mx * 0.25) return 0;
+// Warna dari satu piksel. Batasnya sengaja rendah: di beberapa UI biru & hijaunya hampir abu-abu gelap.
+function hueOf(r, g, b, mx, d) {
   let h = mx === r ? (g - b) / d : mx === g ? 2 + (b - r) / d : 4 + (r - g) / d;
   h *= 60; if (h < 0) h += 360;
   if (h < 18 || h >= 335) return 1;
@@ -57,11 +56,15 @@ function classOf(r, g, b) {
   if (h < 255) return 4;
   return 5;
 }
-function components(px, W, H) {
+function classOf(r, g, b, D, V) {
+  const mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b), d = mx - mn;
+  return d < D || mx < V || d < mx * 0.22 ? 0 : hueOf(r, g, b, mx, d);
+}
+function components(px, W, H, D, V) {
   const N = W * H;
   if (buf.n < N) buf = { n: N, cls: new Uint8Array(N), lab: new Int32Array(N), st: new Int32Array(N) };
   const { cls, lab, st } = buf;
-  for (let i = 0, p = 0; i < N; i++, p += 4) { cls[i] = classOf(px[p], px[p + 1], px[p + 2]); lab[i] = 0; }
+  for (let i = 0, p = 0; i < N; i++, p += 4) { cls[i] = classOf(px[p], px[p + 1], px[p + 2], D, V); lab[i] = 0; }
   const comps = [null];
   for (let s = 0; s < N; s++) {
     if (!cls[s] || lab[s]) continue;
@@ -80,31 +83,65 @@ function components(px, W, H) {
   }
   return comps;
 }
-// Cari jarak antar kotak (px, py) dan titik awal grid yang paling banyak cocok.
-// px dan py dipisah karena game dengan resolusi "stretched" bikin kotaknya gepeng.
-function fitLattice(g, w, h) {
-  const phase = (key, p) => {
-    let c = 0, q = 0; for (const k of g) { const a = 2 * Math.PI * k[key] / p; c += Math.cos(a); q += Math.sin(a); }
-    return Math.atan2(q, c) / (2 * Math.PI) * p;
-  };
-  const near = (v, o, p) => { const u = (v - o) / p; return Math.abs(u - Math.round(u)) < 0.12; };
-  const inl = f => g.filter(k => near(k.cx, f.ox, f.px) && near(k.cy, f.oy, f.py));
-  let best = null;
-  for (let r = 0.95; r <= 1.7; r += 0.01) {
-    const px = w * r, ox = phase('cx', px);
-    for (const m of [0.97, 1, 1.03]) {
-      const py = h * r * m, f = { px, py, ox, oy: phase('cy', py) }; f.a = inl(f);
-      if (!best || f.a.length > best.a.length) best = f;
-    }
+// ---- Grid yang boleh miring (perspektif): petak (i, j) -> titik di layar lewat homografi h ----
+const at = (h, i, j) => { const q = h[6] * i + h[7] * j + 1; return [(h[0] * i + h[1] * j + h[2]) / q, (h[3] * i + h[4] * j + h[5]) / q]; };
+function inv(h, x, y) {
+  const a = h[0] - x * h[6], b = h[1] - x * h[7], c = x - h[2], d = h[3] - y * h[6], e = h[4] - y * h[7], f = y - h[5], D = a * e - b * d;
+  return [(c * e - b * f) / D, (a * f - c * d) / D];
+}
+function solve(A, b) {
+  const n = b.length;
+  for (let c = 0; c < n; c++) {
+    let m = c; for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[m][c])) m = r;
+    if (Math.abs(A[m][c]) < 1e-9) return null;
+    [A[c], A[m]] = [A[m], A[c]]; [b[c], b[m]] = [b[m], b[c]];
+    for (let r = 0; r < n; r++) if (r !== c) { const f = A[r][c] / A[c][c]; if (f) { for (let k = c; k < n; k++) A[r][k] -= f * A[c][k]; b[r] -= f * b[c]; } }
   }
-  const line = (key, o, p, a) => {                 // haluskan (kuadrat terkecil)
-    const J = a.map(k => Math.round((k[key] - o) / p)), mj = J.reduce((x, y) => x + y, 0) / a.length, mv = a.reduce((x, k) => x + k[key], 0) / a.length;
-    let num = 0, den = 0; J.forEach((q, i) => { num += (q - mj) * (a[i][key] - mv); den += (q - mj) ** 2; });
-    return den ? [mv - mj * num / den, num / den] : [o, p];
-  };
-  for (let it = 0; it < 4 && best.a.length >= 3; it++) {
-    const [ox, px] = line('cx', best.ox, best.px, best.a), [oy, py] = line('cy', best.oy, best.py, best.a), f = { px, py, ox, oy };
-    f.a = inl(f); if (f.a.length < best.a.length) break; best = f;
+  return b.map((v, i) => v / A[i][i]);
+}
+function fitH(P, S) {                       // P: [i, j, x, y]; kuadrat terkecil, affine dulu kalau titiknya dikit
+  const n = P.length >= 8 ? 8 : 6, A = Array.from({ length: n }, () => new Array(n).fill(0)), b = new Array(n).fill(0);
+  const x0 = P[0][2], y0 = P[0][3];         // digeser & diskala biar hitungannya stabil
+  for (const [i, j, X, Y] of P) {
+    const x = (X - x0) / S, y = (Y - y0) / S;
+    for (const [row, v] of [[[i, j, 1, 0, 0, 0, -x * i, -x * j], x], [[0, 0, 0, i, j, 1, -y * i, -y * j], y]])
+      for (let r = 0; r < n; r++) { b[r] += row[r] * v; for (let c = 0; c < n; c++) A[r][c] += row[r] * row[c]; }
+  }
+  const h = solve(A, b); if (!h) return null;
+  if (n === 6) h.push(0, 0);
+  const [a, B, c, d, e, f, g, k] = h;
+  return [a * S + x0 * g, B * S + x0 * k, c * S + x0, d * S + y0 * g, e * S + y0 * k, f * S + y0, g, k];
+}
+function fitGrid(g) {
+  let best = null;
+  const seeds = g.length > 40 ? g.filter((_, i) => i % Math.ceil(g.length / 40) === 0) : g;
+  for (const o of seeds) {
+    let loc = null;
+    for (let r = 1.02; r <= 1.7; r += 0.02) {            // mulai dari tetangga dekat, di situ miringnya belum kerasa
+      const px = o.w * r, py = o.h * r, P = []; let err = 0;
+      for (const k of g) {
+        const u = (k.cx - o.cx) / px, v = (k.cy - o.cy) / py, i = Math.round(u), j = Math.round(v), e = Math.max(Math.abs(u - i), Math.abs(v - j));
+        if (Math.abs(i) > 4 || Math.abs(j) > 4 || e > 0.06 + 0.035 * Math.max(Math.abs(i), Math.abs(j))) continue;
+        P.push([i, j, k.cx, k.cy]); err += e;
+      }
+      const sc = P.length - err; if (P.length >= 3 && (!loc || sc > loc.sc)) loc = { P, sc, px, py };
+    }
+    if (!loc) continue;
+    let h = [loc.px, 0, o.cx, 0, loc.py, o.cy, 0, 0], P = loc.P, reach = 4;
+    for (let it = 0; it < 10; it++) {                    // haluskan sambil melebar ke kotak yang lebih jauh
+      const spread = new Set(P.map(q => q[0])).size > 1 && new Set(P.map(q => q[1])).size > 1;
+      const nh = P.length >= 4 && spread ? fitH(P, loc.px) : h; if (!nh) break;
+      reach += 2; const used = new Map();
+      for (const k of g) {
+        const [u, v] = inv(nh, k.cx, k.cy), i = Math.round(u), j = Math.round(v), e = Math.max(Math.abs(u - i), Math.abs(v - j));
+        if (!(e < 0.16) || Math.abs(i) > reach || Math.abs(j) > reach) continue;
+        const key = i + ',' + j; if (!used.has(key) || used.get(key).e > e) used.set(key, { e, q: [i, j, k.cx, k.cy, k] });
+      }
+      const np = [...used.values()].map(z => z.q); if (np.length < P.length - 1 || np.length < 4) { if (np.length >= 4 && P.length <= 4) { P = np; h = nh; } break; }
+      h = nh; P = np;
+    }
+    if (P.length >= 4 && P[0][4] && (!best || P.length > best.P.length)) best = { h, P };
+    if (best && best.P.length >= g.length * 0.95) break;
   }
   return best;
 }
@@ -119,52 +156,82 @@ function moat(px, W, H, k, s = k.w, at = { x: k.cx, y: k.cy }) {
   for (let y = ya + e; y <= yb - e; y += 2) { t(xa, y); t(xb, y); }
   return ok / n;
 }
+const LEVELS = [[22, 42], [33, 50], [60, 90]];   // batas warna: mulai dari yang paling peka
 function detect(px, W, H) {
-  const comps = components(px, W, H);
-  const sq = comps.filter(k => k && k.w >= 12 && k.w <= W / 3 && k.fill > 0.8 && k.w / k.h > 0.65 && k.w / k.h < 1.55 && moat(px, W, H, k) > 0.7);
+  for (const [D, V] of LEVELS) { const r = detectAt(px, W, H, D, V); if (r) return r; }
+  return null;
+}
+function detectAt(px, W, H, D, V) {
+  const comps = components(px, W, H, D, V);
+  const sq = comps.filter(k => k && k.w >= 10 && k.w <= W / 3 && k.fill > 0.78 && k.w / k.h > 0.6 && k.w / k.h < 1.6 && moat(px, W, H, k) > 0.6);
   if (sq.length < 4) return null;
   let top = null; const seen = new Set();
   for (const seed of sq) {
-    const s0 = Math.sqrt(seed.w * seed.h), bin = Math.round(Math.log(s0) / 0.077) + ':' + Math.round(Math.log(seed.w / seed.h) / 0.1);
+    const bin = Math.round(Math.log(seed.w * seed.h) / 0.16) + ':' + Math.round(Math.log(seed.w / seed.h) / 0.1);
     if (seen.has(bin)) continue; seen.add(bin);
-    const g = sq.filter(k => k.w > seed.w * 0.8 && k.w < seed.w * 1.25 && k.h > seed.h * 0.8 && k.h < seed.h * 1.25);
+    const g = sq.filter(k => k.w > seed.w * 0.72 && k.w < seed.w * 1.38 && k.h > seed.h * 0.72 && k.h < seed.h * 1.38);
     if (g.length < 4) continue;
-    const mid = key => g.map(k => k[key]).sort((a, b) => a - b)[g.length >> 1], sw = mid('w'), sh = mid('h');
-    const f = fitLattice(g, sw, sh); if (f.a.length < 4 || f.a.length < g.length * 0.4) continue;
-    const I = f.a.map(k => Math.round((k.cx - f.ox) / f.px)), J = f.a.map(k => Math.round((k.cy - f.oy) / f.py));
-    if (new Set(I).size < 2 || new Set(J).size < 2) continue;                     // ikon sebaris, bukan grid
-    const i0 = Math.min(...I), i1 = Math.max(...I), j0 = Math.min(...J), j1 = Math.max(...J);
-    if (i1 - i0 > 24 || j1 - j0 > 24) continue;
-    const score = f.a.length * f.a.length / g.length;
-    if (!top || score > top.score) top = { ...f, sw, sh, i0, i1, j0, j1, score };
+    const f = fitGrid(g); if (!f || f.P.length < g.length * 0.4) continue;
+    const r = readGrid(px, W, H, f, comps); if (r && (!top || r.total > top.total)) top = r;
   }
-  if (!top) return null;
-  // Cek tiap petak grid satu-satu. Kotak nempel pun kehitung benar, bar & tulisan nggak lolos.
-  const { cls, lab } = buf, { px: pw, py: ph, ox, oy, sw, sh } = top, cells = [], counts = {}, own = new Map(), rx = pw * 0.25, ry = ph * 0.25, step = Math.max(1, Math.round(ph / 16));
-  for (let j = top.j0 - 2; j <= top.j1 + 2; j++) for (let i = top.i0 - 2; i <= top.i1 + 2; i++) {
-    const cx = ox + i * pw, cy = oy + j * ph;
-    if (cx - rx < 0 || cy - ry < 0 || cx + rx >= W || cy + ry >= H) continue;
-    const hit = new Map(); let n = 0;
-    for (let y = cy - ry; y <= cy + ry; y += step) for (let x = cx - rx; x <= cx + rx; x += step) {
-      n++; const q = (y | 0) * W + (x | 0); if (lab[q]) hit.set(lab[q], (hit.get(lab[q]) || 0) + 1);
+  return top;
+}
+// Warna tengah satu petak (median, jadi kursor atau noise nggak ngaruh).
+function sample(px, W, H, x, y, rx, ry) {
+  if (x - rx < 0 || y - ry < 0 || x + rx >= W || y + ry >= H) return null;
+  const a = [[], [], []];
+  for (let v = -2; v <= 2; v++) for (let u = -2; u <= 2; u++) { const q = (((y + v * ry / 2) | 0) * W + ((x + u * rx / 2) | 0)) * 4; for (let c = 0; c < 3; c++) a[c].push(px[q + c]); }
+  return a.map(z => z.sort((m, n) => m - n)[12]);
+}
+function readGrid(px, W, H, { h, P }, comps) {
+  const I = P.map(q => q[0]), J = P.map(q => q[1]); let i0 = Math.min(...I), i1 = Math.max(...I), j0 = Math.min(...J), j1 = Math.max(...J);
+  if (new Set(I).size < 2 || new Set(J).size < 2 || i1 - i0 > 24 || j1 - j0 > 24) return null;     // ikon sebaris, bukan grid
+  const pitch = (i, j) => { const a = at(h, i - 0.5, j), b = at(h, i + 0.5, j), c = at(h, i, j - 0.5), d = at(h, i, j + 0.5); return [Math.hypot(b[0] - a[0], b[1] - a[1]), Math.hypot(d[0] - c[0], d[1] - c[1])]; };
+  const mid = a => a.sort((x, y) => x - y)[a.length >> 1];
+  const rw = mid(P.map(q => q[4].w / pitch(q[0], q[1])[0])), rh = mid(P.map(q => q[4].h / pitch(q[0], q[1])[1]));
+  if (!(rw < 1.02 && rh < 1.02)) return null;
+  const cells = new Map(), far = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+  for (let j = j0 - 1; j <= j1 + 1; j++) for (let i = i0 - 1; i <= i1 + 1; i++) {
+    const [x, y] = at(h, i, j), [pw, ph] = pitch(i, j), t = sample(px, W, H, x, y, pw * 0.22, ph * 0.22); if (!t) continue;
+    let dark = 0; const lum = Math.max(...t);                                   // berapa sisi yang ada celah gelapnya
+    for (const [u, v] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      const [gx, gy] = at(h, i + u / 2, j + v / 2); let m = 255;    // cari titik tergelap di sekitar celah
+      for (let e = -2; e <= 2; e++) { const X = (gx + u * e) | 0, Y = (gy + v * e) | 0; if (X < 0 || Y < 0 || X >= W || Y >= H) continue; const q = (Y * W + X) * 4; m = Math.min(m, Math.max(px[q], px[q + 1], px[q + 2])); }
+      if (m < lum * 0.8) dark++;
     }
-    let id = 0, m = 0; for (const [k, v] of hit) if (v > m) { m = v; id = k; }
-    if (m < n * 0.55) continue;
-    if (!own.has(id)) own.set(id, []);
-    own.get(id).push({ c: comps[id].c, x: cx, y: cy });
+    cells.set(i + ',' + j, { i, j, x, y, pw, ph, t, lum, dark });
   }
-  // Satu benda harus seluas jumlah petak yang ditempatinya. Benda besar di latar game gagal di sini.
-  for (const [id, list] of own) {
-    const k = comps[id], one = list.length === 1;
-    if (one && (Math.abs(k.w - sw) > sw * 0.25 || Math.abs(k.h - sh) > sh * 0.25 || Math.abs(k.cx - list[0].x) > pw * 0.15 || Math.abs(k.cy - list[0].y) > ph * 0.15)) continue;
-    if (moat(px, W, H, k, Math.min(sw, sh), list[0]) < 0.5) continue;
-    const q = k.area / (list.length * sw * sh); if (q < 0.65 || q > (one ? 1.4 : 1.1)) continue;
-    const uw = (k.w + pw - sw) / pw, uh = (k.h + ph - sh) / ph;
-    if (!one && (Math.abs(uw - Math.round(uw)) > 0.2 || Math.abs(uh - Math.round(uh)) > 0.2)) continue;
-    const name = COLORS[k.c - 1][0]; counts[name] = (counts[name] || 0) + list.length; cells.push(...list);
+  const inside = () => [...cells.values()].filter(c => c.i >= i0 && c.i <= i1 && c.j >= j0 && c.j <= j1);
+  // Warna petak kosong = petak yang tergolong paling gelap. Semua petak dibandingkan ke sini.
+  let E = null;
+  const base = () => { const a = inside().sort((p, q) => p.lum - q.lum); const z = a.slice(0, Math.max(1, Math.ceil(a.length * 0.35))); E = [0, 1, 2].map(c => mid(z.map(q => q.t[c]))); };
+  const kind = c => {
+    const d = Math.max(...c.t) - Math.min(...c.t);
+    if (far(c.t, E) < 9 + Math.max(...E) * 0.12) return 0;                      // sama dengan petak kosong
+    if (c.dark < 2 || d < 14 || c.lum < 34 || c.lum <= Math.max(...E)) return -1;
+    return hueOf(...c.t, c.lum, d) || -1;
+  };
+  base();
+  for (let again = true; again;) {                                              // buang baris/kolom tepi yang ternyata latar game
+    again = false;
+    for (const [f, lo, hi] of [['i', () => i0++, () => i1--], ['j', () => j0++, () => j1--]]) for (const [val, cut] of [[() => f === 'i' ? i0 : j0, lo], [() => f === 'i' ? i1 : j1, hi]]) {
+      const a = inside().filter(c => c[f] === val()); if (i1 - i0 < 1 || j1 - j0 < 1) return null;
+      if (!a.length || a.filter(c => kind(c) >= 0).length < a.length * 0.7) { cut(); again = true; }
+    }
+    if (again) base();
   }
-  if (cells.length < 4) return null;
-  return { cells, counts, total: cells.length, p: Math.min(pw, ph), sw, sh };
+  const all = inside(); if (all.filter(c => kind(c) < 0).length > all.length * 0.12) return null;
+  const out = [], counts = {}, add = (c, k) => { out.push({ c: k, x: c.x, y: c.y }); const n = COLORS[k - 1][0]; counts[n] = (counts[n] || 0) + 1; };
+  for (const c of all) { const k = kind(c); if (k > 0) add(c, k); }
+  // Baris/kolom persis di luar: cuma kalau bendanya beneran seukuran kotak dan dikelilingi celah.
+  for (const c of cells.values()) {
+    if (c.i >= i0 && c.i <= i1 && c.j >= j0 && c.j <= j1) continue;
+    const id = buf.lab[(c.y | 0) * W + (c.x | 0)], o = id && comps[id], k = kind(c); if (!o || k <= 0 || c.dark < 3) continue;
+    if (Math.abs(o.w / c.pw - rw) < 0.15 && Math.abs(o.h / c.ph - rh) < 0.15 && Math.abs(o.cx - c.x) < c.pw * 0.12 && Math.abs(o.cy - c.y) < c.ph * 0.12) add(c, k);
+  }
+  if (out.length < 4) return null;
+  const m = all[all.length >> 1];
+  return { cells: out, counts, total: out.length, p: Math.min(m.pw, m.ph), sw: m.pw * rw, sh: m.ph * rh };
 }
 
 // ---- Ronde: kumpulkan bacaan selama grid tampil, kunci hasil waktu grid hilang ----
