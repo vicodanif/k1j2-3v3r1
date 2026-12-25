@@ -23,6 +23,13 @@
   .chip { min-width: 92px; padding: 8px 14px; border-radius: 14px; font: 800 56px/1 system-ui, "Segoe UI", sans-serif; text-align: center; color: #000; font-variant-numeric: tabular-nums; }
   .chip small { display: block; font-size: 13px; font-weight: 700; margin-top: 3px; }
   .live .chip { opacity: .6; }
+  .board { display: grid; gap: 2px; width: min(100%, 420px, calc(100vh - 70px)); min-width: 130px; margin-bottom: 10px; }
+  .board i { aspect-ratio: 1; display: grid; place-items: center; border-radius: 3px; background: #39424f; color: #8b949e; font: 700 clamp(9px, 2.6vmin, 15px)/1 system-ui, "Segoe UI", sans-serif; }
+  .board .o { background: #14171c; }
+  .board .s { background: #22c55e; color: #00250e; }
+  .board .m { background: #7f1d1d; color: #fecaca; }
+  .board .g { background: #facc15; color: #2b2100; }
+  .board .w { outline: 2px solid #fff; }
   .status { color: #c5cad1; font: 15px/1.4 system-ui, "Segoe UI", sans-serif; }
 </style>
 </head>
@@ -37,6 +44,7 @@
 <canvas id="view" width="960" height="540"></canvas>
 <div id="help">
   <p><b>Cara pakai:</b> buka di Chrome atau Edge di PC yang sama dengan game. Pilih window game, lalu klik "Angka melayang" supaya angkanya selalu kelihatan di atas game.</p>
+  <p><b>Minesweeper:</b> begitu papannya kelihatan, halaman ini pindah mode sendiri. Hijau ✓ aman dibuka, merah ✕ bom, kuning ? tebakan paling kecil risikonya. Buka "Angka melayang" waktu papannya sudah muncul supaya jendelanya cukup besar.</p>
   <p>Kalau gambarnya hitam, ubah mode layar game ke <b>Borderless</b> atau <b>Windowed</b>, atau pilih "Seluruh layar". Gambar diproses di komputer kamu, nggak dikirim ke mana-mana.</p>
 </div>
 
@@ -60,11 +68,12 @@ function classOf(r, g, b, D, V) {
   const mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b), d = mx - mn;
   return d < D || mx < V || d < mx * 0.22 ? 0 : hueOf(r, g, b, mx, d);
 }
-function components(px, W, H, D, V) {
+function components(px, W, H, D, V, ref) {
   const N = W * H;
   if (buf.n < N) buf = { n: N, cls: new Uint8Array(N), lab: new Int32Array(N), st: new Int32Array(N) };
   const { cls, lab, st } = buf;
-  for (let i = 0, p = 0; i < N; i++, p += 4) { cls[i] = classOf(px[p], px[p + 1], px[p + 2], D, V); lab[i] = 0; }
+  if (ref) for (let i = 0, p = 0; i < N; i++, p += 4) { cls[i] = Math.abs(px[p] - ref[0]) < 9 && Math.abs(px[p + 1] - ref[1]) < 9 && Math.abs(px[p + 2] - ref[2]) < 9 ? 1 : 0; lab[i] = 0; }
+  else for (let i = 0, p = 0; i < N; i++, p += 4) { cls[i] = classOf(px[p], px[p + 1], px[p + 2], D, V); lab[i] = 0; }
   const comps = [null];
   for (let s = 0; s < N; s++) {
     if (!cls[s] || lab[s]) continue;
@@ -255,6 +264,152 @@ class Rounds {
     return false;
   }
 }
+// ---- Minesweeper: baca papan dari gambar ----
+const dist = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+const median = a => a.sort((x, y) => x - y)[a.length >> 1];
+// Warna angka 1-8, disimpan sebagai arah dari warna dasar kotak (tahan blur & kompresi).
+const DIGITS = [[90, 176, 255], [127, 216, 164], [232, 131, 125], [176, 140, 255], [231, 192, 107], [111, 214, 196], [236, 238, 242], [166, 175, 187]];
+function flatColors(px, W, H) {                      // warna polos yang paling banyak = calon warna kotak tertutup
+  const m = new Map();
+  for (let y = 1; y < H; y += 3) for (let x = 1; x < W; x += 3) {
+    const p = (y * W + x) * 4, r = px[p], g = px[p + 1], b = px[p + 2]; if (Math.max(r, g, b) < 38) continue;
+    const key = (r >> 3) << 10 | (g >> 3) << 5 | b >> 3; let e = m.get(key); if (!e) m.set(key, e = [0, 0, 0, 0]);
+    e[0] += r; e[1] += g; e[2] += b; e[3]++;
+  }
+  const out = [];
+  for (const e of [...m.values()].sort((a, b) => b[3] - a[3]).slice(0, 16)) {
+    const c = [e[0] / e[3], e[1] / e[3], e[2] / e[3]]; if (!out.some(o => dist(o, c) < 7)) out.push(c); if (out.length === 6) break;
+  }
+  return out;
+}
+function detectMines(px, W, H) {
+  for (const ref of flatColors(px, W, H)) { const r = minesAt(px, W, H, ref); if (r) return r; }
+  return null;
+}
+function minesAt(px, W, H, ref) {
+  const all = components(px, W, H, 0, 0, ref).filter(k => k && k.w >= 9 && k.h >= 9 && k.w < W / 4 && k.fill > 0.7 && k.w / k.h > 0.6 && k.w / k.h < 1.7);
+  if (all.length < 8) return null;
+  const mw = median(all.map(k => k.w)), mh = median(all.map(k => k.h));
+  const g = all.filter(k => Math.abs(k.w / mw - 1) < 0.25 && Math.abs(k.h / mh - 1) < 0.25); if (g.length < 8) return null;
+  const step = (a, b, s) => {                        // jarak antar kotak: angka yang paling pas membagi semua jarak, walau kotaknya mencar
+    const d = []; for (const k of g) { let m = 1e9; for (const o of g) if (Math.abs(o[b] - k[b]) < s * 0.4 && o[a] > k[a] + s * 0.9) m = Math.min(m, o[a] - k[a]); if (m < s * 9) d.push(m); }
+    let best = 0, be = 0.1; if (d.length > 3) for (let p = s; p < s * 1.6; p *= 1.004) { let e = 0; for (const v of d) e += Math.abs(v / p - Math.round(v / p)); e /= d.length; if (e < be) { be = e; best = p; } }
+    return best;
+  };
+  const px0 = step('cx', 'cy', mw), py0 = step('cy', 'cx', mh); if (!px0 || !py0) return null;
+  const f = fitGrid(g.map(k => ({ cx: k.cx, cy: k.cy, w: px0 / 1.1, h: py0 / 1.1 }))); if (!f || f.P.length < g.length * 0.85) return null;
+  const { h, P } = f; let i0 = 1e9, i1 = -1e9, j0 = 1e9, j1 = -1e9;
+  for (const [i, j] of P) { i0 = Math.min(i0, i); i1 = Math.max(i1, i); j0 = Math.min(j0, j); j1 = Math.max(j1, j); }
+  if (i1 - i0 > 40 || j1 - j0 > 40) return null;
+  const memo = new Map();
+  const look = (i, j) => {                           // warna dasar kotak, diambil keliling supaya angka nggak ikut
+    const key = i + ',' + j; if (memo.has(key)) return memo.get(key);
+    const [x, y] = at(h, i, j), a = at(h, i + 1, j), b = at(h, i, j + 1), pw = Math.hypot(a[0] - x, a[1] - y), ph = Math.hypot(b[0] - x, b[1] - y);
+    let c = null;
+    if (x - pw / 2 >= 0 && y - ph / 2 >= 0 && x + pw / 2 < W && y + ph / 2 < H) {
+      const s = [[], [], []];
+      for (let v = -2; v <= 2; v++) for (let u = -2; u <= 2; u++) if (Math.abs(u) === 2 || Math.abs(v) === 2) { const q = (((y + v * ph * 0.16) | 0) * W + ((x + u * pw * 0.16) | 0)) * 4; for (let z = 0; z < 3; z++) s[z].push(px[q + z]); }
+      c = { i, j, x, y, pw, ph, t: s.map(median) }; c.hid = dist(c.t, ref) < 10;
+    }
+    memo.set(key, c); return c;
+  };
+  const box = () => { const o = []; for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) o.push(look(i, j)); return o; };
+  if (box().some(c => !c)) return null;
+  const dark = box().filter(c => !c.hid && Math.max(...c.t) < Math.max(...ref) - 12); let base = null;
+  if (dark.length) {
+    base = [0, 1, 2].map(z => median(dark.map(c => c.t[z])));
+    for (let grow = true; grow;) {                   // baris/kolom tepi yang sudah kebuka semua
+      grow = false;
+      const line = (n, fn) => { let k = 0; for (let q = 0; q < n; q++) { const c = fn(q); if (c && (c.hid || dist(c.t, base) < 7 || (c.t[0] > 150 && c.t[0] > c.t[1] + 60))) k++; } return k === n; };
+      const nw = i1 - i0 + 1, nh = j1 - j0 + 1; if (nw > 40 || nh > 40) return null;
+      if (line(nh, q => look(i0 - 1, j0 + q))) { i0--; grow = true; }
+      else if (line(nh, q => look(i1 + 1, j0 + q))) { i1++; grow = true; }
+      else if (line(nw, q => look(i0 + q, j0 - 1))) { j0--; grow = true; }
+      else if (line(nw, q => look(i0 + q, j1 + 1))) { j1++; grow = true; }
+    }
+  }
+  const cols = i1 - i0 + 1, rows = j1 - j0 + 1; if (cols < 5 || rows < 5) return null;
+  let odd = 0;
+  const boom = c => c.t[0] > 110 && c.t[0] > c.t[2] + 40 && c.t[0] > c.t[1] + 40;
+  const cells = box().map(c => {
+    if (c.hid) return { x: c.x, y: c.y, v: -1, flag: !!glyph(px, W, c, ref) };
+    if (base && dist(c.t, base) < 9) { const m = glyph(px, W, c, base); return { x: c.x, y: c.y, v: m ? digit(m, base) : 0 }; }
+    if (boom(c)) return { x: c.x, y: c.y, v: -2 };        // bom yang kebuka
+    odd++; return { x: c.x, y: c.y, v: -3 };
+  });
+  if (odd > cells.length * 0.03) return null;
+  const c = look(i0, j0); return { rows, cols, cells, pw: c.pw, ph: c.ph };
+}
+function glyph(px, W, c, base) {                     // gambar di tengah kotak: angka atau bendera
+  const x0 = Math.round(c.x - c.pw * 0.32), x1 = Math.round(c.x + c.pw * 0.32), y0 = Math.round(c.y - c.ph * 0.32), y1 = Math.round(c.y + c.ph * 0.32);
+  let n = 0, top = 0, X0 = 1e9, X1 = -1, Y0 = 1e9, Y1 = -1; const sum = [0, 0, 0], on = [];
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const q = (y * W + x) * 4, d = [px[q] - base[0], px[q + 1] - base[1], px[q + 2] - base[2]], m = Math.max(...d);
+    for (let z = 0; z < 3; z++) sum[z] += d[z];             // semua piksel ikut, warna pinggir yang luber tetap kehitung
+    if (m < 26) continue; n++; top = Math.max(top, m); on.push([x, y, m]);
+  }
+  if (n < c.pw * c.ph * 0.008 || top < 45) return null;
+  for (const [x, y, m] of on) if (m > top * 0.45) { X0 = Math.min(X0, x); X1 = Math.max(X1, x); Y0 = Math.min(Y0, y); Y1 = Math.max(Y1, y); }
+  let left = 0; const gw = X1 - X0 + 1, gh = Y1 - Y0 + 1;                               // 6 & 8 punya garis kiri di tengah, 2 & 7 nggak
+  for (const [x, y, m] of on) if (x < X0 + gw * 0.3 && y >= Y0 + gh * 0.36 && y <= Y0 + gh * 0.5) left = Math.max(left, m / top);
+  return { sum, top, left };
+}
+function digit(m, base) {
+  const unit = v => { const l = Math.hypot(...v); return v.map(z => z / l); }, u = unit(m.sum); let best = 0, bs = 1e9;
+  DIGITS.forEach((c, k) => {
+    const w = unit(c.map((z, i) => z - base[i])); let s = Math.hypot(u[0] - w[0], u[1] - w[1], u[2] - w[2]);
+    if (k === 1 || k === 6) s += Math.max(-0.04, Math.min(0.04, (m.left - 0.6) * 0.2)); if (k === 5 || k === 7) s -= Math.max(-0.04, Math.min(0.04, (m.left - 0.6) * 0.2));
+    if (k === 6) s -= Math.max(-0.08, Math.min(0.08, (m.top - 180) * 0.002)); if (k === 7) s += Math.max(-0.08, Math.min(0.08, (m.top - 180) * 0.002));     // 7 putih terang, 8 abu-abu
+    if (s < bs) { bs = s; best = k + 1; }
+  });
+  return bs < 0.3 ? best : -3;
+}
+
+// ---- Minesweeper: hitung kotak yang pasti aman / pasti bom ----
+function solveMines(b) {
+  const { rows, cols, cells } = b, N = rows * cols, val = new Int8Array(N).fill(-1), prob = new Float64Array(N).fill(-1);   // val: 0 aman, 1 bom
+  let cons = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const n = cells[r * cols + c].v; if (n < 0) continue; const s = []; let skip = false;
+    for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++) for (let x = Math.max(0, c - 1); x <= Math.min(cols - 1, c + 1); x++) { const v = cells[y * cols + x].v; if (v === -1) s.push(y * cols + x); else if (v < -1) skip = true; }
+    if (skip) continue; if (n > s.length) return { bad: true }; if (s.length) cons.push({ s, n });
+  }
+  const res = () => { const safe = [], mine = []; let left = 0; for (let i = 0; i < N; i++) if (cells[i].v === -1) { if (val[i] === 0) safe.push(i); else if (val[i] === 1) mine.push(i); else left++; } return { safe, mine, left }; };
+  for (let go = true; go;) {                         // aturan cepat: satu angka, lalu angka yang areanya di dalam angka lain
+    go = false; const next = [], seen = new Set();
+    const put = (i, v) => { if (val[i] === -1) { val[i] = v; go = true; } };
+    for (const k of cons) {
+      let n = k.n; const s = k.s.filter(i => { if (val[i] === 1) n--; return val[i] === -1; });
+      if (n < 0 || n > s.length) return { bad: true }; if (!s.length) continue;
+      if (n === 0) { s.forEach(i => put(i, 0)); continue; } if (n === s.length) { s.forEach(i => put(i, 1)); continue; }
+      const key = s.join(); if (!seen.has(key)) { seen.add(key); next.push({ s, n }); }
+    }
+    cons = next; if (go) continue;
+    for (const a of cons) for (const z of cons) if (a !== z && a.s.length < z.s.length && a.s.every(i => z.s.includes(i))) {
+      const d = z.s.filter(i => !a.s.includes(i)), n = z.n - a.n; if (n < 0 || n > d.length) return { bad: true };
+      if (n === 0) d.forEach(i => put(i, 0)); else if (n === d.length) d.forEach(i => put(i, 1));
+    }
+  }
+  const of = new Map(); cons.forEach((k, q) => k.s.forEach(i => { if (!of.has(i)) of.set(i, []); of.get(i).push(q); }));
+  const done = new Set(), ODDS = 0.25;
+  for (const start of of.keys()) {                   // sisanya: coba semua kemungkinan per kelompok
+    if (done.has(start)) continue; const vars = [start]; done.add(start);
+    for (let q = 0; q < vars.length; q++) for (const k of of.get(vars[q])) for (const i of cons[k].s) if (!done.has(i)) { done.add(i); vars.push(i); }
+    const need = cons.map(k => k.n), room = cons.map(k => k.s.length), hit = new Float64Array(vars.length), cur = new Uint8Array(vars.length); let total = 0, nodes = 0;
+    const walk = (d, w) => {
+      if (++nodes > 400000) return; if (d === vars.length) { total += w; for (let q = 0; q < d; q++) if (cur[q]) hit[q] += w; return; }
+      const ks = of.get(vars[d]);
+      for (let v = 0; v < 2; v++) { let ok = true; for (const k of ks) { need[k] -= v; room[k]--; if (need[k] < 0 || need[k] > room[k]) ok = false; } if (ok) { cur[d] = v; walk(d + 1, v ? w * ODDS : w); } for (const k of ks) { need[k] += v; room[k]++; } }
+      cur[d] = 0;
+    };
+    walk(0, 1); if (nodes > 400000) continue; if (!total) return { bad: true };
+    vars.forEach((i, q) => { const p = hit[q] / total; if (p === 0) val[i] = 0; else if (p > 1 - 1e-9) val[i] = 1; else prob[i] = p; });
+  }
+  const o = res(); if (!o.safe.length && o.left) {   // nggak ada yang pasti: tunjukkan yang risikonya paling kecil
+    let m = 2; for (let i = 0; i < N; i++) if (cells[i].v === -1 && val[i] === -1) { const p = prob[i] < 0 ? 0.2 : prob[i]; if (p < m) { m = p; o.guess = i; o.risk = p; } }
+  }
+  return o;
+}
 </script>
 <script>
 'use strict';
@@ -262,14 +417,30 @@ const $ = id => document.getElementById(id);
 const view = $('view'), vctx = view.getContext('2d');
 const work = document.createElement('canvas'), wctx = work.getContext('2d', { willReadFrequently: true });
 const MAXW = 1920, rounds = new Rounds();
+let mode = 'color', ms = null, msRoi = null, msKey = '', msMiss = 0, plan = null;
 let stream = null, frame = null, video = null, roi = null, ticks = 0, dark = 0, pipWin = null, lastHtml = '', session = 0;
 
 function outputs() { const a = [$('out')]; if (pipWin) a.push(pipWin.document.getElementById('out')); return a.filter(Boolean); }
+function mineHtml() {
+  const { cells, cols } = ms, safe = new Set(plan.safe), mine = new Set(plan.mine); let wrong = 0;
+  const b = cells.map((c, i) => {
+    if (c.v >= 0) return `<i class="o">${c.v || ''}</i>`; if (c.v === -2) return '<i class="m">✕</i>';
+    if (safe.has(i)) { if (c.flag) wrong++; return `<i class="s${c.flag ? ' w' : ''}">✓</i>`; }
+    return mine.has(i) ? '<i class="m">✕</i>' : i === plan.guess ? '<i class="g">?</i>' : `<i>${c.flag ? '⚑' : ''}</i>`;
+  }).join('');
+  const hid = cells.filter(c => c.v === -1).length;
+  const t = cells.some(c => c.v === -2) ? 'Kena bom. Mulai lagi dari game-nya.'
+    : hid === cells.length ? 'Papan kebaca. Klik satu kotak buat mulai.'
+    : plan.bad ? 'Ada angka yang salah kebaca. Geser kursor atau jendela yang nutupin papan.'
+    : safe.size ? `${safe.size} kotak aman (hijau ✓).` + (wrong ? ` ${wrong} bendera salah tempat, cabut dulu.` : '')
+    : plan.left ? `Nggak ada yang pasti. Paling kecil risikonya: kuning, kira-kira ${Math.round(plan.risk * 100)}% bom.` : 'Selesai. Sisa kotaknya bom semua.';
+  return `<div class="board" style="grid-template-columns:repeat(${cols},1fr)">${b}</div><div class="status">${t}</div>`;
+}
 function show(text) {
   const r = rounds.best || rounds.frozen, live = !!rounds.best;
   const chips = r ? COLORS.filter(c => r.counts[c[0]]).map(c => `<div class="chip" style="background:${c[2]}">${r.counts[c[0]]}<small>${c[1]}</small></div>`).join('') : '';
   const status = text || (live ? `Kebaca ${r.total} kotak` : r ? 'Hasil terakhir. Nunggu grid berikutnya.' : 'Nunggu grid muncul.');
-  const html = `<div class="result${live ? ' live' : ''}">${chips}</div><div class="status">${status}</div>`;
+  const html = !text && mode === 'ms' && ms ? mineHtml() : `<div class="result${live ? ' live' : ''}">${chips}</div><div class="status">${status}</div>`;
   if (html === lastHtml) return; lastHtml = html;
   for (const o of outputs()) o.innerHTML = html;
 }
@@ -296,11 +467,36 @@ function grab(src, sw, sh) {
   }
   return r;
 }
+function grabMines(src, sw, sh) {
+  const a = msRoi || { x: 0, y: 0, w: sw, h: sh }, k = Math.min(1, MAXW / a.w), w = Math.max(1, Math.round(a.w * k)), h = Math.max(1, Math.round(a.h * k));
+  if (work.width !== w || work.height !== h) { work.width = w; work.height = h; }
+  wctx.drawImage(src, a.x, a.y, a.w, a.h, 0, 0, w, h);
+  const r = detectMines(wctx.getImageData(0, 0, w, h).data, w, h); if (!r) return null;
+  for (const c of r.cells) { c.x = c.x / k + a.x; c.y = c.y / k + a.y; } r.pw /= k; r.ph /= k;
+  const xs = r.cells.map(c => c.x), ys = r.cells.map(c => c.y), mx = r.pw * 2, my = r.ph * 2, x = Math.max(0, Math.floor(Math.min(...xs) - mx)), y = Math.max(0, Math.floor(Math.min(...ys) - my));
+  if (!msRoi) msRoi = { x, y, w: Math.min(sw, Math.ceil(Math.max(...xs) + mx)) - x, h: Math.min(sh, Math.ceil(Math.max(...ys) + my)) - y };
+  return r;
+}
+// Papan Minesweeper kelihatan -> pindah mode sendiri. Hilang -> balik ke hitung warna.
+function mineStep(src, sw, sh) {
+  const r = grabMines(src, sw, sh);
+  if (!r) { msRoi = null; if (++msMiss > 6) { mode = 'color'; ms = plan = null; msKey = ''; } return; }
+  msMiss = 0; if (mode !== 'ms') { mode = 'ms'; ms = null; rounds.clear(); roi = null; }
+  const key = r.cols + ':' + r.cells.map(c => c.v + (c.flag ? 'f' : '')).join();
+  if (key === msKey) { if (!ms || ms.key !== key) { plan = solveMines(r); if (!plan.safe) { plan.safe = []; plan.mine = []; } } ms = r; ms.key = key; }   // 2x bacaan sama baru dipakai
+  msKey = key;
+}
+function drawMines(k) {
+  vctx.lineWidth = 3;
+  const box = (i, col) => { const c = ms.cells[i], w = ms.pw * k * 0.8, h = ms.ph * k * 0.8; vctx.strokeStyle = col; vctx.strokeRect(c.x * k - w / 2, c.y * k - h / 2, w, h); };
+  plan.mine.forEach(i => box(i, '#ef4444')); plan.safe.forEach(i => box(i, '#22c55e')); if (plan.guess !== undefined) box(plan.guess, '#facc15');
+}
 function preview(src, sw, sh, r) {
   if (document.hidden) return;
   const w = 960, h = Math.round(960 * sh / sw);
   if (view.height !== h) { view.height = h; view.style.aspectRatio = `${sw}/${sh}`; }
   vctx.drawImage(src, 0, 0, w, h);
+  if (mode === 'ms') { if (ms) drawMines(w / sw); return; }
   if (!r) return;
   const k = w / sw, bw = r.sw * k + 4, bh = r.sh * k + 4; vctx.lineWidth = 2; vctx.strokeStyle = '#fff';
   for (const c of r.cells) vctx.strokeRect(c.x * k - bw / 2, c.y * k - bh / 2, bw, bh);
@@ -309,7 +505,10 @@ function step(now) {
   const src = frame || (video && video.videoWidth ? video : null); if (!src) return;
   const sw = src.displayWidth || src.videoWidth || src.width, sh = src.displayHeight || src.videoHeight || src.height;
   ticks++;
-  const r = grab(src, sw, sh), locked = rounds.push(r, now);
+  if (mode === 'ms' || ticks % 5 === 1) mineStep(src, sw, sh);
+  if (mode === 'ms') { preview(src, sw, sh); show(); return; }
+  const r = grab(src, sw, sh); if (r && r.total > 35 && ticks % 5 !== 1) { mineStep(src, sw, sh); if (mode === 'ms') return; }
+  const locked = rounds.push(r, now);
   preview(src, sw, sh, r);
   show(dark > 20 ? 'Gambarnya hitam. Ubah game ke Borderless atau Windowed, atau pilih seluruh layar.' : '');
   if (locked) speak(rounds.frozen.counts);
@@ -321,7 +520,7 @@ function stop(text) {
   if (stream) stream.getTracks().forEach(t => t.stop());
   if (frame && frame.close) frame.close();
   if (video) video.srcObject = null;
-  stream = frame = video = roi = null; dark = 0; show(text);
+  stream = frame = video = roi = msRoi = ms = plan = null; mode = 'color'; msKey = ''; dark = 0; show(text);
 }
 async function pick() {
   let s;
@@ -347,13 +546,13 @@ function speak(counts) {
   u.lang = 'id-ID'; u.rate = 1.4; speechSynthesis.cancel(); speechSynthesis.speak(u);
 }
 $('voice').onclick = () => { voice = !voice; $('voice').textContent = 'Suara: ' + (voice ? 'nyala' : 'mati'); };
-$('reset').onclick = () => { rounds.clear(); roi = null; show(); };
+$('reset').onclick = () => { rounds.clear(); roi = msRoi = ms = plan = null; mode = 'color'; msKey = ''; show(); };
 $('pick').onclick = pick;
 if (window.documentPictureInPicture) {
   $('pip').hidden = false;
   $('pip').onclick = async () => {
     if (pipWin) { pipWin.close(); return; }
-    pipWin = await documentPictureInPicture.requestWindow({ width: 380, height: 160 });
+    pipWin = await documentPictureInPicture.requestWindow(mode === 'ms' ? { width: 360, height: 430 } : { width: 380, height: 160 });
     const d = pipWin.document; d.head.appendChild($('chipcss').cloneNode(true));
     d.body.style.cssText = 'margin:0;padding:12px;background:#0b0d10;color:#fff';
     const o = d.createElement('div'); o.id = 'out'; d.body.appendChild(o); lastHtml = ''; show();
