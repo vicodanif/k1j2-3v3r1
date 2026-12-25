@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><title>.</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: #0b0d10; color: #e8eaed; font-family: system-ui, "Segoe UI", sans-serif; min-height: 100vh; padding: 20px; display: flex; flex-direction: column; gap: 16px; max-width: 1100px; margin: 0 auto; }
+  header, .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  button { font: inherit; font-weight: 700; font-size: 15px; padding: 11px 16px; border-radius: 10px; border: 0; background: #252a31; color: #fff; cursor: pointer; }
+  button:hover { background: #323943; }
+  button:focus-visible { outline: 3px solid #7dd3fc; outline-offset: 2px; }
+  button.main { background: #fff; color: #000; }
+  button[hidden] { display: none; }
+  #view { width: 100%; background: #000; border-radius: 12px; display: block; aspect-ratio: 16/9; object-fit: contain; }
+  #help { color: #aeb4bd; font-size: 15px; line-height: 1.6; max-width: 68ch; }
+  #help b { color: #e8eaed; }
+</style>
+<style id="chipcss">
+  .result { display: flex; gap: 10px; flex-wrap: wrap; min-height: 96px; align-items: center; }
+  .chip { min-width: 92px; padding: 8px 14px; border-radius: 14px; font: 800 56px/1 system-ui, "Segoe UI", sans-serif; text-align: center; color: #000; font-variant-numeric: tabular-nums; }
+  .chip small { display: block; font-size: 13px; font-weight: 700; margin-top: 3px; }
+  .live .chip { opacity: .6; }
+  .status { color: #c5cad1; font: 15px/1.4 system-ui, "Segoe UI", sans-serif; }
+</style>
+</head>
+<body>
+<header>
+  <button class="main" id="pick">Pilih window</button>
+  <button id="pip" hidden>Angka melayang</button>
+  <button id="voice">Suara: mati</button>
+  <button id="reset">Reset</button>
+</header>
+<div id="out"><div class="result"></div><div class="status">Klik "Pilih window", lalu pilih window game-nya.</div></div>
+<canvas id="view" width="960" height="540"></canvas>
+<div id="help">
+  <p><b>Cara pakai:</b> buka di Chrome atau Edge di PC yang sama dengan game. Pilih window game, lalu klik "Angka melayang" supaya angkanya selalu kelihatan di atas game.</p>
+  <p>Kalau gambarnya hitam, ubah mode layar game ke <b>Borderless</b> atau <b>Windowed</b>, atau pilih "Seluruh layar". Gambar diproses di komputer kamu, nggak dikirim ke mana-mana.</p>
+</div>
+
+<script id="core">
+'use strict';
+// ---- Deteksi: cari kotak berwarna seukuran yang jaraknya rapi seperti grid ----
+const COLORS = [['red', 'MERAH', '#f87171'], ['yellow', 'KUNING', '#facc15'], ['green', 'HIJAU', '#4ade80'], ['blue', 'BIRU', '#60a5fa'], ['purple', 'UNGU', '#c084fc']];
+let buf = { n: 0 };
+function classOf(r, g, b) {
+  const mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b), d = mx - mn;
+  if (d < 33 || mx < 50 || d < mx * 0.25) return 0;
+  let h = mx === r ? (g - b) / d : mx === g ? 2 + (b - r) / d : 4 + (r - g) / d;
+  h *= 60; if (h < 0) h += 360;
+  if (h < 18 || h >= 335) return 1;
+  if (h < 30) return 0;
+  if (h < 92) return 2;
+  if (h < 165) return 3;
+  if (h < 255) return 4;
+  return 5;
+}
+function components(px, W, H) {
+  const N = W * H;
+  if (buf.n < N) buf = { n: N, cls: new Uint8Array(N), lab: new Int32Array(N), st: new Int32Array(N) };
+  const { cls, lab, st } = buf;
+  for (let i = 0, p = 0; i < N; i++, p += 4) { cls[i] = classOf(px[p], px[p + 1], px[p + 2]); lab[i] = 0; }
+  const comps = [null];
+  for (let s = 0; s < N; s++) {
+    if (!cls[s] || lab[s]) continue;
+    const c = cls[s], id = comps.length; let sp = 0, area = 0, x0 = W, y0 = H, x1 = 0, y1 = 0;
+    st[sp++] = s; lab[s] = id;
+    while (sp) {
+      const i = st[--sp], x = i % W, y = (i / W) | 0; area++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (x > 0 && cls[i - 1] === c && !lab[i - 1]) { lab[i - 1] = id; st[sp++] = i - 1; }
+      if (x < W - 1 && cls[i + 1] === c && !lab[i + 1]) { lab[i + 1] = id; st[sp++] = i + 1; }
+      if (y > 0 && cls[i - W] === c && !lab[i - W]) { lab[i - W] = id; st[sp++] = i - W; }
+      if (y < H - 1 && cls[i + W] === c && !lab[i + W]) { lab[i + W] = id; st[sp++] = i + W; }
+    }
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    comps.push({ c, area, w, h, cx: x0 + w / 2, cy: y0 + h / 2, fill: area / (w * h) });
+  }
+  return comps;
+}
+// Cari jarak antar kotak (px, py) dan titik awal grid yang paling banyak cocok.
+// px dan py dipisah karena game dengan resolusi "stretched" bikin kotaknya gepeng.
+function fitLattice(g, w, h) {
+  const phase = (key, p) => {
+    let c = 0, q = 0; for (const k of g) { const a = 2 * Math.PI * k[key] / p; c += Math.cos(a); q += Math.sin(a); }
+    return Math.atan2(q, c) / (2 * Math.PI) * p;
+  };
+  const near = (v, o, p) => { const u = (v - o) / p; return Math.abs(u - Math.round(u)) < 0.12; };
+  const inl = f => g.filter(k => near(k.cx, f.ox, f.px) && near(k.cy, f.oy, f.py));
+  let best = null;
+  for (let r = 0.95; r <= 1.7; r += 0.01) {
+    const px = w * r, ox = phase('cx', px);
+    for (const m of [0.97, 1, 1.03]) {
+      const py = h * r * m, f = { px, py, ox, oy: phase('cy', py) }; f.a = inl(f);
+      if (!best || f.a.length > best.a.length) best = f;
+    }
+  }
+  const line = (key, o, p, a) => {                 // haluskan (kuadrat terkecil)
+    const J = a.map(k => Math.round((k[key] - o) / p)), mj = J.reduce((x, y) => x + y, 0) / a.length, mv = a.reduce((x, k) => x + k[key], 0) / a.length;
+    let num = 0, den = 0; J.forEach((q, i) => { num += (q - mj) * (a[i][key] - mv); den += (q - mj) ** 2; });
+    return den ? [mv - mj * num / den, num / den] : [o, p];
+  };
+  for (let it = 0; it < 4 && best.a.length >= 3; it++) {
+    const [ox, px] = line('cx', best.ox, best.px, best.a), [oy, py] = line('cy', best.oy, best.py, best.a), f = { px, py, ox, oy };
+    f.a = inl(f); if (f.a.length < best.a.length) break; best = f;
+  }
+  return best;
+}
+// Bagian keliling kotak yang berupa celah gelap (0..1). Kotak grid selalu dikelilingi celah, benda di game nggak.
+function moat(px, W, H, k, s = k.w, at = { x: k.cx, y: k.cy }) {
+  const lum = (x, y) => { const q = (y * W + x) * 4; return Math.max(px[q], px[q + 1], px[q + 2]); };
+  const dim = lum(Math.round(at.x + s / 5), Math.round(at.y - s / 5)) * 0.75, e = Math.max(1, Math.round(s * 0.05));
+  const xa = Math.round(k.cx - k.w / 2) - e, xb = Math.round(k.cx + k.w / 2) - 1 + e, ya = Math.round(k.cy - k.h / 2) - e, yb = Math.round(k.cy + k.h / 2) - 1 + e;
+  if (xa < 0 || ya < 0 || xb >= W || yb >= H) return 0;
+  let n = 0, ok = 0; const t = (x, y) => { n++; if (!buf.cls[y * W + x] && lum(x, y) < dim) ok++; };
+  for (let x = xa + e; x <= xb - e; x += 2) { t(x, ya); t(x, yb); }
+  for (let y = ya + e; y <= yb - e; y += 2) { t(xa, y); t(xb, y); }
+  return ok / n;
+}
+function detect(px, W, H) {
+  const comps = components(px, W, H);
+  const sq = comps.filter(k => k && k.w >= 12 && k.w <= W / 3 && k.fill > 0.8 && k.w / k.h > 0.65 && k.w / k.h < 1.55 && moat(px, W, H, k) > 0.7);
+  if (sq.length < 4) return null;
+  let top = null; const seen = new Set();
+  for (const seed of sq) {
+    const s0 = Math.sqrt(seed.w * seed.h), bin = Math.round(Math.log(s0) / 0.077) + ':' + Math.round(Math.log(seed.w / seed.h) / 0.1);
+    if (seen.has(bin)) continue; seen.add(bin);
+    const g = sq.filter(k => k.w > seed.w * 0.8 && k.w < seed.w * 1.25 && k.h > seed.h * 0.8 && k.h < seed.h * 1.25);
+    if (g.length < 4) continue;
+    const mid = key => g.map(k => k[key]).sort((a, b) => a - b)[g.length >> 1], sw = mid('w'), sh = mid('h');
+    const f = fitLattice(g, sw, sh); if (f.a.length < 4 || f.a.length < g.length * 0.4) continue;
+    const I = f.a.map(k => Math.round((k.cx - f.ox) / f.px)), J = f.a.map(k => Math.round((k.cy - f.oy) / f.py));
+    if (new Set(I).size < 2 || new Set(J).size < 2) continue;                     // ikon sebaris, bukan grid
+    const i0 = Math.min(...I), i1 = Math.max(...I), j0 = Math.min(...J), j1 = Math.max(...J);
+    if (i1 - i0 > 24 || j1 - j0 > 24) continue;
+    const score = f.a.length * f.a.length / g.length;
+    if (!top || score > top.score) top = { ...f, sw, sh, i0, i1, j0, j1, score };
+  }
+  if (!top) return null;
+  // Cek tiap petak grid satu-satu. Kotak nempel pun kehitung benar, bar & tulisan nggak lolos.
+  const { cls, lab } = buf, { px: pw, py: ph, ox, oy, sw, sh } = top, cells = [], counts = {}, own = new Map(), rx = pw * 0.25, ry = ph * 0.25, step = Math.max(1, Math.round(ph / 16));
+  for (let j = top.j0 - 2; j <= top.j1 + 2; j++) for (let i = top.i0 - 2; i <= top.i1 + 2; i++) {
+    const cx = ox + i * pw, cy = oy + j * ph;
+    if (cx - rx < 0 || cy - ry < 0 || cx + rx >= W || cy + ry >= H) continue;
+    const hit = new Map(); let n = 0;
+    for (let y = cy - ry; y <= cy + ry; y += step) for (let x = cx - rx; x <= cx + rx; x += step) {
+      n++; const q = (y | 0) * W + (x | 0); if (lab[q]) hit.set(lab[q], (hit.get(lab[q]) || 0) + 1);
+    }
+    let id = 0, m = 0; for (const [k, v] of hit) if (v > m) { m = v; id = k; }
+    if (m < n * 0.55) continue;
+    if (!own.has(id)) own.set(id, []);
+    own.get(id).push({ c: comps[id].c, x: cx, y: cy });
+  }
+  // Satu benda harus seluas jumlah petak yang ditempatinya. Benda besar di latar game gagal di sini.
+  for (const [id, list] of own) {
+    const k = comps[id], one = list.length === 1;
+    if (one && (Math.abs(k.w - sw) > sw * 0.25 || Math.abs(k.h - sh) > sh * 0.25 || Math.abs(k.cx - list[0].x) > pw * 0.15 || Math.abs(k.cy - list[0].y) > ph * 0.15)) continue;
+    if (moat(px, W, H, k, Math.min(sw, sh), list[0]) < 0.5) continue;
+    const q = k.area / (list.length * sw * sh); if (q < 0.65 || q > (one ? 1.4 : 1.1)) continue;
+    const uw = (k.w + pw - sw) / pw, uh = (k.h + ph - sh) / ph;
+    if (!one && (Math.abs(uw - Math.round(uw)) > 0.2 || Math.abs(uh - Math.round(uh)) > 0.2)) continue;
+    const name = COLORS[k.c - 1][0]; counts[name] = (counts[name] || 0) + list.length; cells.push(...list);
+  }
+  if (cells.length < 4) return null;
+  return { cells, counts, total: cells.length, p: Math.min(pw, ph), sw, sh };
+}
+
+// ---- Ronde: kumpulkan bacaan selama grid tampil, kunci hasil waktu grid hilang ----
+function overlap(a, b) { let n = 0; for (const u of a.cells) if (b.cells.some(v => v.c === u.c && Math.abs(v.x - u.x) < a.p * 0.4 && Math.abs(v.y - u.y) < a.p * 0.4)) n++; return n; }
+class Rounds {
+  constructor() { this.hold = 350; this.clear(); }
+  clear() { this.tally = []; this.frozen = null; this.best = null; this.last = 0; this.diff = 0; }
+  push(r, now) {                                   // -> true kalau hasil baru saja dikunci
+    if (r) {
+      if (this.best && overlap(r, this.best) < Math.min(r.total, this.best.total) * 0.5) {
+        if (++this.diff < 2) return false;         // susunan beda 2x berturut-turut = ronde baru
+        this.tally = []; this.best = null;
+      }
+      this.diff = 0; this.last = now;
+      const same = this.tally.find(t => t.r.total === r.total && overlap(t.r, r) === r.total);
+      if (same) same.n++; else this.tally.push({ r, n: 1 });
+      this.best = this.tally.reduce((a, t) => t.n * t.r.total > a.n * a.r.total ? t : a).r;
+      return false;
+    }
+    if (this.best && now - this.last > this.hold) { this.frozen = this.best; this.best = null; this.tally = []; this.diff = 0; return true; }
+    return false;
+  }
+}
+</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const view = $('view'), vctx = view.getContext('2d');
+const work = document.createElement('canvas'), wctx = work.getContext('2d', { willReadFrequently: true });
+const MAXW = 1920, rounds = new Rounds();
+let stream = null, frame = null, video = null, roi = null, ticks = 0, dark = 0, pipWin = null, lastHtml = '', session = 0;
+
+function outputs() { const a = [$('out')]; if (pipWin) a.push(pipWin.document.getElementById('out')); return a.filter(Boolean); }
+function show(text) {
+  const r = rounds.best || rounds.frozen, live = !!rounds.best;
+  const chips = r ? COLORS.filter(c => r.counts[c[0]]).map(c => `<div class="chip" style="background:${c[2]}">${r.counts[c[0]]}<small>${c[1]}</small></div>`).join('') : '';
+  const status = text || (live ? `Kebaca ${r.total} kotak` : r ? 'Hasil terakhir. Nunggu grid berikutnya.' : 'Nunggu grid muncul.');
+  const html = `<div class="result${live ? ' live' : ''}">${chips}</div><div class="status">${status}</div>`;
+  if (html === lastHtml) return; lastHtml = html;
+  for (const o of outputs()) o.innerHTML = html;
+}
+
+function grab(src, sw, sh) {
+  const k = Math.min(1, MAXW / sw), full = { x: 0, y: 0, w: sw, h: sh };
+  const read = a => {
+    const w = Math.max(1, Math.round(a.w * k)), h = Math.max(1, Math.round(a.h * k));
+    if (work.width !== w || work.height !== h) { work.width = w; work.height = h; }
+    wctx.drawImage(src, a.x, a.y, a.w, a.h, 0, 0, w, h);
+    const px = wctx.getImageData(0, 0, w, h).data, r = detect(px, w, h);
+    if (a === full) { let m = 0; for (let i = 0; i < px.length; i += 4 * 997) m = Math.max(m, px[i], px[i + 1], px[i + 2]); dark = m < 8 ? dark + 1 : 0; }
+    if (r) { for (const c of r.cells) { c.x = c.x / k + a.x; c.y = c.y / k + a.y; } r.p /= k; r.sw /= k; r.sh /= k; }
+    return r;
+  };
+  // Setelah grid ketemu, cukup baca area itu (lebih ringan). Area lain tetap dicek berkala.
+  let r = roi && ticks % 10 ? read(roi) : null;
+  if (!r && (!roi || ticks % 3 === 0)) r = read(full);
+  if (r) {
+    const xs = r.cells.map(c => c.x), ys = r.cells.map(c => c.y), m = Math.max(r.sw, r.sh) * 6;
+    const x = Math.max(0, Math.min(...xs) - m), y = Math.max(0, Math.min(...ys) - m);
+    const n = { x, y, w: Math.min(sw, Math.max(...xs) + m) - x, h: Math.min(sh, Math.max(...ys) + m) - y };
+    if (!roi || n.x < roi.x || n.y < roi.y || n.x + n.w > roi.x + roi.w || n.y + n.h > roi.y + roi.h) roi = n;
+  }
+  return r;
+}
+function preview(src, sw, sh, r) {
+  if (document.hidden) return;
+  const w = 960, h = Math.round(960 * sh / sw);
+  if (view.height !== h) { view.height = h; view.style.aspectRatio = `${sw}/${sh}`; }
+  vctx.drawImage(src, 0, 0, w, h);
+  if (!r) return;
+  const k = w / sw, bw = r.sw * k + 4, bh = r.sh * k + 4; vctx.lineWidth = 2; vctx.strokeStyle = '#fff';
+  for (const c of r.cells) vctx.strokeRect(c.x * k - bw / 2, c.y * k - bh / 2, bw, bh);
+}
+function step(now) {
+  const src = frame || (video && video.videoWidth ? video : null); if (!src) return;
+  const sw = src.displayWidth || src.videoWidth || src.width, sh = src.displayHeight || src.videoHeight || src.height;
+  ticks++;
+  const r = grab(src, sw, sh), locked = rounds.push(r, now);
+  preview(src, sw, sh, r);
+  show(dark > 20 ? 'Gambarnya hitam. Ubah game ke Borderless atau Windowed, atau pilih seluruh layar.' : '');
+  if (locked) speak(rounds.frozen.counts);
+  window.__last = { reading: r && r.counts, best: rounds.best && rounds.best.counts, frozen: rounds.frozen && rounds.frozen.counts };
+}
+
+function stop(text) {
+  session++;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (frame && frame.close) frame.close();
+  if (video) video.srcObject = null;
+  stream = frame = video = roi = null; dark = 0; show(text);
+}
+async function pick() {
+  let s;
+  try { s = await navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 }, cursor: 'never' }, audio: false }); }
+  catch (e) { show(e.name === 'NotAllowedError' ? 'Belum ada window yang dipilih.' : 'Gagal ambil window: ' + e.message); return; }
+  stop(); rounds.clear(); stream = s; const me = session, track = s.getVideoTracks()[0]; track.contentHint = 'detail';
+  track.onended = () => { if (me === session) stop('Berhenti. Klik "Pilih window" buat mulai lagi.'); };
+  $('pick').textContent = 'Ganti window';
+  if (window.MediaStreamTrackProcessor) {          // tetap jalan walau tab ini ketutup game
+    const rd = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader();
+    (async () => { for (;;) { const { value, done } = await rd.read(); if (done) return; if (me !== session) { value.close(); return; } if (frame) frame.close(); frame = value; } })().catch(() => {});
+  } else { video = document.createElement('video'); video.muted = true; video.srcObject = s; await video.play(); }
+}
+// Timer di worker: nggak dilambatin browser waktu tab ada di belakang.
+const timer = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),100)'], { type: 'text/javascript' })));
+let busy = false;
+timer.onmessage = () => { if (busy || !stream) return; busy = true; try { step(performance.now()); } finally { setTimeout(() => { busy = false; }, 0); } };
+
+let voice = false;
+function speak(counts) {
+  if (!voice || !window.speechSynthesis) return;
+  const u = new SpeechSynthesisUtterance(COLORS.filter(c => counts[c[0]]).map(c => c[1].toLowerCase() + ' ' + counts[c[0]]).join(', '));
+  u.lang = 'id-ID'; u.rate = 1.4; speechSynthesis.cancel(); speechSynthesis.speak(u);
+}
+$('voice').onclick = () => { voice = !voice; $('voice').textContent = 'Suara: ' + (voice ? 'nyala' : 'mati'); };
+$('reset').onclick = () => { rounds.clear(); roi = null; show(); };
+$('pick').onclick = pick;
+if (window.documentPictureInPicture) {
+  $('pip').hidden = false;
+  $('pip').onclick = async () => {
+    if (pipWin) { pipWin.close(); return; }
+    pipWin = await documentPictureInPicture.requestWindow({ width: 380, height: 160 });
+    const d = pipWin.document; d.head.appendChild($('chipcss').cloneNode(true));
+    d.body.style.cssText = 'margin:0;padding:12px;background:#0b0d10;color:#fff';
+    const o = d.createElement('div'); o.id = 'out'; d.body.appendChild(o); lastHtml = ''; show();
+    pipWin.addEventListener('pagehide', () => { pipWin = null; });
+  };
+}
+if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+  $('pick').disabled = true; show('Browser ini nggak bisa ambil window. Buka di Chrome atau Edge di PC.');
+}
+</script>
+</body>
+</html>
